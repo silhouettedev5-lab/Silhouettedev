@@ -1,0 +1,76 @@
+{
+  "name": "silhouette",
+  "version": "1.0.0",
+  "description": "Silhouette Diagnostic Consultants Billing Application",
+  "main": "main.js",
+  "scripts": {
+    "start": "node scripts/start-electron.js",
+    "dist": "electron-builder",
+    "build:react": "esbuild src/renderer/index.jsx --bundle --outfile=dist/renderer/react-renderer.js --format=iife --global-name=SilhouetteReactRenderer --platform=browser --loader:.jsx=jsx",
+    "sync:apply-schema": "node scripts/apply-supabase-schema.js",
+    "sync:migrate": "cmd /c \"set ELECTRON_RUN_AS_NODE=1&& electron scripts\\migrate-local-to-supabase.js\"",
+    "test:sync": "cmd /c \"set ELECTRON_RUN_AS_NODE=1&& electron --test tests\\sync\\*.test.js\"",
+    "test:billing": "node --test tests/billing/*.test.js",
+    "test:dashboard": "node --test tests/dashboard/*.test.js",
+    "test:records": "node --test tests/records/*.test.js",
+    "test:inventory": "node --test tests/inventory/*.test.js",
+    "test:expenses": "node --test tests/expenses/*.test.js",
+    "test:pr": "node --test tests/pr-management/*.test.js",
+    "test:audit": "node --test tests/audit/*.test.js",
+    "test:settings": "node --test tests/settings/*.test.js",
+    "test:analysis": "node --test tests/analysis/*.test.js",
+    "test:react-foundation": "node --test tests/react-foundation/*.test.js"
+  },
+  "author": "Silhouette Diagnostic Consultants",
+  "devDependencies": {
+    "electron": "^38.0.0",
+    "electron-builder": "^26.3.0"
+  },
+  "build": {
+    "appId": "com.silhouettediagnostic.silhouette",
+    "productName": "silhouette",
+    "files": [
+      "main.js",
+      "index.html",
+      "preload.js",
+      "storage.js",
+      "src/main/sync/**/*",
+      "dist/renderer/**/*",
+      "assets/**/*"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "assets/icon.png"
+    },
+    "mac": {
+      "target": "dmg",
+      "icon": "assets/icon.png"
+    },
+    "linux": {
+      "target": "AppImage",
+      "icon": "assets/icon.png"
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "releaseType": "draft"
+      }
+    ]
+  },
+  "dependencies": {
+    "better-sqlite3": "^12.8.0",
+    "electron-store": "^11.0.2",
+    "esbuild": "^0.28.0",
+    "framer-motion": "^12.40.0",
+    "lucide-react": "^1.17.0",
+    "react": "^19.2.6",
+    "react-dom": "^19.2.6"
+  }
+}

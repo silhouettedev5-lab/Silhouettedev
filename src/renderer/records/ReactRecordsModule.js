@@ -1,0 +1,484 @@
+﻿"use strict";
+
+const React = require("react");
+const ReactDOM = require("react-dom");
+const {
+  addRowNumbers,
+  appendAuditLog,
+  buildExportCsv,
+  buildReceiptViewModel,
+  buildRecordView,
+  calculateRecordSummary,
+  filterOrders,
+  formatCurrency,
+  prepareDeleteRecord,
+  prepareMarkFullyPaid,
+  preparePaymentMethodUpdate,
+  prepareSplitPaymentUpdate,
+  replaceOrder,
+  toDateString
+} = require("./recordsLogic");
+const { loadRecordsData, saveRecordsData } = require("./storageClient");
+const { AssemblyLoader } = require("../shared/CardComponents");
+const { buildReceiptHTML } = require("../billing/receiptTemplate");
+
+const h = React.createElement;
+
+function renderPortal(node) {
+  if (typeof document !== "undefined" && document.body) return ReactDOM.createPortal(node, document.body);
+  return node;
+}
+
+function downloadTextFile(name, content, type = "text/csv") {
+  if (typeof window === "undefined" || !window.Blob) return;
+  const blob = new Blob([content], { type });
+  const url = window.URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = name;
+  anchor.click();
+  window.URL.revokeObjectURL(url);
+}
+
+function buildRecordsReportHtml(orders = [], title = "Patient Records") {
+  return `<!doctype html><html><head><title>${title}</title><style>body{font-family:Arial,sans-serif;color:#111827}table{width:100%;border-collapse:collapse}th,td{border:1px solid #d1d5db;padding:8px;text-align:left}th{background:#eff6ff}.right{text-align:right}</style></head><body><h1>${title}</h1><p>Records: <strong>${orders.length}</strong></p><table><thead><tr><th>Patient</th><th>PID</th><th>Services</th><th>Total</th><th>Status</th><th>Referred By</th><th>Date</th></tr></thead><tbody>${orders.map((order) => `<tr><td>${order.patientName || ""}</td><td>${order.pid || ""}</td><td>${(order.services || []).map((service) => typeof service === "string" ? service : service.name).join("; ")}</td><td class="right">${formatCurrency(order.total || 0)}</td><td>${order.status || ""}</td><td>${order.referredBy || ""}</td><td>${toDateString(order.date)}</td></tr>`).join("")}</tbody></table></body></html>`;
+}
+
+function ExportPreviewModal({ preview, onClose, onDownload }) {
+  if (!preview) return null;
+  return h("div", { className: "modal-overlay react-fullscreen-modal export-preview-overlay", onClick: onClose },
+    h("div", { className: "modal-content module-modal export-preview-modal", onClick: (event) => event.stopPropagation() },
+      h("div", { className: "dashboard-modal-header" },
+        h("div", null, h("h3", null, "Patient Records Export Preview"), h("p", { className: "module-muted" }, preview.name)),
+        h("button", { type: "button", className: "react-secondary-button", onClick: onClose }, "Close")
+      ),
+      preview.type === "text/html" ? h("iframe", { title: "Patient records export preview", srcDoc: preview.content }) : h("pre", { className: "export-preview-text" }, preview.content),
+      h("div", { className: "modal-footer-actions" },
+        h("button", { type: "button", className: "react-primary-button", onClick: onDownload }, "Download"),
+        h("button", { type: "button", className: "react-secondary-button", onClick: onClose }, "Cancel")
+      )
+    )
+  );
+}
+
+function StatCard({ label, value, subtext }) {
+  return h("div", { className: "records-stat-card" },
+    h("div", { className: "records-stat-label" }, label),
+    h("div", { className: "records-stat-value" }, value),
+    subtext ? h("div", { className: "records-stat-subtext" }, subtext) : null
+  );
+}
+
+function RecordCard({ order, onOpen }) {
+  const servicesList = (order.services || []).map((service) => typeof service === "string" ? service : service.name).filter(Boolean).join(", ");
+  const initials = order.patientName ? order.patientName.split(" ").map((part) => part.charAt(0)).join("").toUpperCase().slice(0, 2) : "P";
+  return h("button", { type: "button", className: "records-card", onClick: () => onOpen(order.id) },
+    h("div", { className: "records-card-avatar" }, initials),
+    h("div", { className: "records-card-main" },
+      h("div", { className: "records-card-title" }, order.displayLabel || order.patientName),
+      h("div", { className: "records-card-meta" },
+        h("span", null, `PID: ${order.pid}`),
+        h("span", null, `Services: ${servicesList.substring(0, 50)}${servicesList.length > 50 ? "..." : ""}`),
+        h("span", null, `Referred By: ${order.referredBy || "N/A"}`),
+        h("span", null, `Staff: ${order.staffName || "N/A"}`),
+        h("span", null, `Date: ${toDateString(order.date)}`)
+      )
+    ),
+    h("div", { className: "records-card-side" },
+      h("strong", null, formatCurrency(order.total)),
+      h("span", null, order.paymentMethod === "split" ? "SPLIT" : (order.paymentMethod || "cash").toUpperCase()),
+      h("span", { className: "records-badge" }, order.status),
+      h("span", { className: "records-badge" }, order.paymentStatus === "full" ? "Full" : "Installment")
+    )
+  );
+}
+
+function RecordsFilters({ filters, recordsViewDate, onFiltersChange, onDateChange, onClear }) {
+  return h("section", { className: "records-panel" },
+    h("div", { className: "records-filter-grid" },
+      h("label", null, "Filter By",
+        h("select", {
+          value: filters.filterType || "all",
+          onChange: (event) => onFiltersChange({ filterType: event.target.value, date: "", month: "", year: "" })
+        },
+          h("option", { value: "all" }, "Daily View"),
+          h("option", { value: "date" }, "Specific Date"),
+          h("option", { value: "month" }, "Month"),
+          h("option", { value: "year" }, "Year")
+        )
+      ),
+      filters.filterType === "date" ? h("label", null, "Date",
+        h("input", { type: "date", value: filters.date || "", onChange: (event) => onFiltersChange({ date: event.target.value }) })
+      ) : null,
+      filters.filterType === "month" ? h("label", null, "Month",
+        h("input", { type: "month", value: filters.month || "", onChange: (event) => onFiltersChange({ month: event.target.value }) })
+      ) : null,
+      filters.filterType === "year" ? h("label", null, "Year",
+        h("input", { type: "number", value: filters.year || "", placeholder: "YYYY", onChange: (event) => onFiltersChange({ year: event.target.value }) })
+      ) : null,
+      h("label", null, "Payment Status",
+        h("select", {
+          value: filters.paymentStatus || "all",
+          onChange: (event) => onFiltersChange({ paymentStatus: event.target.value })
+        },
+          h("option", { value: "all" }, "All"),
+          h("option", { value: "paid" }, "Paid"),
+          h("option", { value: "installment" }, "Installment"),
+          h("option", { value: "pending" }, "Pending")
+        )
+      ),
+      h("button", { type: "button", className: "react-secondary-button", onClick: onClear }, "Clear Filters")
+    ),
+    h("div", { className: "records-date-row" },
+      h("h3", null, filters.searchAllRecords ? "Showing All Records" : `Records for: ${recordsViewDate.toLocaleDateString("en-CA")}`),
+      h("input", {
+        type: "date",
+        value: toDateString(recordsViewDate),
+        disabled: Boolean(filters.searchAllRecords),
+        onChange: (event) => onDateChange(new Date(event.target.value))
+      }),
+      h("button", { type: "button", className: "react-secondary-button", disabled: Boolean(filters.searchAllRecords), onClick: () => {
+        const next = new Date(recordsViewDate);
+        next.setDate(next.getDate() - 1);
+        onDateChange(next);
+      } }, "Previous Day")
+    ),
+    h("div", { className: "records-search-row" },
+      h("label", null, "Search by Patient Name or PID",
+        h("input", {
+          type: "text",
+          placeholder: "Type to search...",
+          value: filters.searchQuery || "",
+          onChange: (event) => onFiltersChange({ searchQuery: event.target.value })
+        })
+      ),
+      h("label", { className: "records-checkbox" },
+        h("input", {
+          type: "checkbox",
+          checked: Boolean(filters.searchAllRecords),
+          onChange: (event) => onFiltersChange({ searchAllRecords: event.target.checked })
+        }),
+        "Search All Records"
+      )
+    )
+  );
+}
+
+function RecordDetailModal({ order, companyProfile, inventory, currentUser, onClose, onDelete, onPrintReceipt, onPaymentMethodChange, onSplitChange, onMarkPaid }) {
+  if (!order) return null;
+  const view = buildRecordView(order);
+  return renderPortal(h("div", { className: "modal-overlay react-fullscreen-modal records-detail-overlay", onClick: onClose },
+    h("div", { className: "modal-content records-detail-modal records-detail-card", onClick: (event) => event.stopPropagation() },
+      h("div", { className: "records-modal-header dashboard-modal-header" },
+        h("h3", null, `Record Details: ${view.pid}`),
+        h("div", { className: "records-actions" },
+          h("button", { type: "button", className: "react-primary-button", onClick: () => onPrintReceipt(order) }, "Print Receipt"),
+          h("button", { type: "button", className: "react-secondary-button", onClick: () => onDelete(order.id), disabled: !(currentUser && (currentUser.role === "Admin" || currentUser.role === "Staff")) }, "Delete"),
+          h("button", { type: "button", className: "react-secondary-button", onClick: onClose }, "Close")
+        )
+      ),
+      h("div", { className: "records-detail-grid" },
+        h("div", null, h("strong", null, "Patient: "), view.patientName),
+        h("div", null, h("strong", null, "PID: "), view.pid),
+        h("div", null, h("strong", null, "Phone: "), order.contact || order.phone || "N/A"),
+        h("div", null, h("strong", null, "Date: "), `${view.date} at ${view.time}`),
+        h("div", null, h("strong", null, "Referred By: "), view.referredBy),
+        h("div", null, h("strong", null, "Hospital: "), view.hospital),
+        h("div", null, h("strong", null, "Processed By: "), view.staffName),
+        h("div", null, h("strong", null, "Status: "), view.status),
+        h("div", null, h("strong", null, "Payment Status: "), view.paymentStatus)
+      ),
+      h("section", null,
+        h("h4", null, "Services Paid For"),
+        h("div", { className: "records-service-list" },
+          view.services.length ? view.services.map((service, index) => h("div", { key: `${service.name}-${index}` },
+            h("span", null, `${service.name}${service.category ? ` (${service.category})` : ""}`),
+            h("strong", null, formatCurrency(service.price || 0))
+          )) : h("p", null, "No services recorded.")
+        )
+      ),
+      h("section", { className: "records-payment-box" },
+        h("h4", null, "Payment Summary"),
+        h("div", null, h("span", null, "Total Bill:"), h("strong", null, formatCurrency(view.total))),
+        h("div", null, h("span", null, "Discount:"), h("strong", null, formatCurrency(view.discount))),
+        h("div", null, h("span", null, "Payment Method:"), h("select", {
+          value: view.paymentMethod,
+          onChange: (event) => onPaymentMethodChange(order.id, event.target.value)
+        },
+          h("option", { value: "cash" }, "Cash"),
+          h("option", { value: "pos" }, "POS"),
+          h("option", { value: "transfer" }, "Transfer"),
+          h("option", { value: "split" }, "Split Payment")
+        )),
+        view.paymentMethod === "split" ? h("div", { className: "records-split-grid" },
+          ["cash", "pos", "transfer"].map((method) => h("label", { key: method }, method === "pos" ? "POS" : method.charAt(0).toUpperCase() + method.slice(1),
+            h("input", {
+              type: "number",
+              value: view.splitPayments ? (view.splitPayments[method] || "") : "",
+              onChange: (event) => onSplitChange(order.id, method, event.target.value)
+            })
+          ))
+        ) : null,
+        h("div", null, h("span", null, "Amount Paid:"), h("strong", null, formatCurrency(view.amountPaid))),
+        h("div", null, h("span", null, "Balance:"), h("strong", null, formatCurrency(view.balance))),
+        view.hasOutstandingPayment ? h("button", { type: "button", className: "react-primary-button", onClick: () => onMarkPaid(order.id) }, "Mark as Fully Paid & Print Receipt") : null
+      )
+    )
+  ));
+}
+function DeleteRecordModal({ prepared, onCancel, onConfirm }) {
+  if (!prepared || !prepared.record) return null;
+  const record = prepared.record;
+  return renderPortal(h("div", { className: "modal-overlay react-fullscreen-modal record-delete-overlay", onClick: onCancel },
+    h("div", { className: "modal-content record-delete-card", onClick: (event) => event.stopPropagation() },
+      h("div", { className: "record-delete-icon" }, "!"),
+      h("div", { className: "dashboard-modal-header record-delete-header" },
+        h("div", null,
+          h("h3", null, "Delete Patient Record"),
+          h("p", null, "This action will permanently remove this patient billing record.")
+        )
+      ),
+      h("div", { className: "record-delete-summary" },
+        h("div", null, h("span", null, "Patient"), h("strong", null, record.patientName || "Unknown Patient")),
+        h("div", null, h("span", null, "PID"), h("strong", null, record.pid || "-")),
+        h("div", null, h("span", null, "Date"), h("strong", null, record.date || "-")),
+        h("div", null, h("span", null, "Total"), h("strong", null, formatCurrency(record.total || 0)))
+      ),
+      h("p", { className: "record-delete-warning" }, prepared.confirmationMessage || "This action cannot be undone."),
+      h("div", { className: "modal-footer-actions" },
+        h("button", { type: "button", className: "react-secondary-button", onClick: onCancel }, "Cancel"),
+        h("button", { type: "button", className: "react-secondary-button danger", onClick: onConfirm }, "Delete Record")
+      )
+    )
+  ));
+}
+function ReceiptPreviewModal({ order, companyProfile, inventory, onClose }) {
+  if (!order) return null;
+  const receipt = buildReceiptViewModel(order, companyProfile, inventory);
+  return h("div", { className: "modal-overlay" },
+    h("div", { className: "modal-content" },
+      h("div", { className: "records-modal-header" },
+        h("h3", null, "Receipt Preview"),
+        h("button", { type: "button", className: "react-secondary-button", onClick: onClose }, "Close")
+      ),
+      h("iframe", {
+        title: "Receipt Preview",
+        srcDoc: buildReceiptHTML(receipt.order, receipt.companyProfile, receipt.inventory)
+      }),
+      h("button", {
+        type: "button",
+        className: "react-primary-button",
+        onClick: () => {
+          const frame = document.querySelector("iframe[title='Receipt Preview']");
+          if (frame && frame.contentWindow) {
+            frame.contentWindow.focus();
+            frame.contentWindow.print();
+          }
+        }
+      }, "Print")
+    )
+  );
+}
+
+function ReactRecordsModule({ currentUser, electronAPI, initialData, appDate = new Date() }) {
+  const [data, setData] = React.useState(initialData || null);
+  const [loading, setLoading] = React.useState(!initialData);
+  const [error, setError] = React.useState(null);
+  const [filters, setFilters] = React.useState({ filterType: "all", searchQuery: "", searchAllRecords: false, paymentStatus: "all" });
+  const [recordsViewDate, setRecordsViewDate] = React.useState(new Date(appDate));
+  const [selectedId, setSelectedId] = React.useState(null);
+  const [receiptOrder, setReceiptOrder] = React.useState(null);
+  const [exportPreview, setExportPreview] = React.useState(null);
+  const [deletePrepared, setDeletePrepared] = React.useState(null);
+
+  async function load() {
+    if (initialData) {
+      setData(initialData);
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    try {
+      setData(await loadRecordsData(electronAPI));
+    } catch (err) {
+      setError(err.message || "Unable to load records.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  React.useEffect(() => {
+    load();
+  }, []);
+
+  async function persist(nextData) {
+    setData(nextData);
+    if (typeof window !== "undefined") {
+      window.SilhouetteReactData = nextData;
+      window.dispatchEvent(new CustomEvent("silhouette-data-updated", { detail: { data: nextData } }));
+    }
+    Promise.resolve(saveRecordsData(nextData, electronAPI)).catch((err) => setError(err.message || "Unable to save changes."));
+  }
+
+  async function applyOrderUpdate(result) {
+    if (!result.ok) return;
+    const nextOrders = replaceOrder(data.orders, result.order);
+    const nextData = {
+      ...data,
+      orders: nextOrders,
+      auditLog: appendAuditLog(data.auditLog, result.audit, currentUser)
+    };
+    await persist(nextData);
+  }
+
+  function handleDelete(id) {
+    const prepared = prepareDeleteRecord(data.orders, id, currentUser);
+    if (!prepared.ok) {
+      setError(prepared.message || "Unable to delete record.");
+      return;
+    }
+    setDeletePrepared(prepared);
+  }
+
+  async function confirmDeleteRecord() {
+    if (!deletePrepared) return;
+    await persist({
+      ...data,
+      orders: deletePrepared.nextOrders,
+      auditLog: appendAuditLog(data.auditLog, deletePrepared.audit, currentUser)
+    });
+    setSelectedId(null);
+    setDeletePrepared(null);
+  }
+
+  if (loading) return h(AssemblyLoader, { className: "react-records", panels: 7 });
+  if (error) return h("section", { className: "react-placeholder-view" }, h("h2", null, "Patient Records"), h("p", null, error), h("button", { type: "button", className: "react-secondary-button", onClick: () => setError(null) }, "Dismiss"));
+
+  const user = currentUser || { fullName: "React Shell User", role: "Staff" };
+  const canExport = Boolean(user && user.role);
+  const summary = calculateRecordSummary(data.orders, appDate);
+  const filteredRecords = addRowNumbers(filterOrders(data.orders, filters, recordsViewDate));
+  const selectedOrder = selectedId ? (data.orders || []).find((order) => String(order.id) === String(selectedId)) : null;
+
+  function exportRows() {
+    return filteredRecords.length ? filteredRecords : filterOrders(data.orders, filters, recordsViewDate);
+  }
+
+  function exportName(prefix, ext) {
+    return `${prefix}_${filters.searchAllRecords ? "all" : toDateString(recordsViewDate)}.${ext}`;
+  }
+
+  return h("section", { className: "react-records" },
+    h("div", { className: "records-title-row" },
+      h("h2", null, "Patient Records"),
+      h("div", { className: "records-actions" },
+        h("label", { className: "export-date-field" }, "Calendar Filter", h("input", {
+          type: "date",
+          value: toDateString(recordsViewDate),
+          onChange: (event) => {
+            setRecordsViewDate(new Date(event.target.value));
+            setFilters((previous) => ({ ...previous, filterType: "date", date: event.target.value, searchAllRecords: false }));
+          }
+        })),
+        h("button", { type: "button", className: "react-secondary-button", onClick: load }, "Refresh"),
+        h("button", { type: "button", className: "react-secondary-button", disabled: !canExport, onClick: () => {
+          if (!canExport) return;
+          downloadTextFile(exportName("patient_records", "csv"), buildExportCsv(exportRows()));
+        } }, "Download"),
+        h("button", { type: "button", className: "react-secondary-button", disabled: !canExport, onClick: () => {
+          if (!canExport) return;
+          setExportPreview({ name: exportName("patient_records_report", "html"), type: "text/html", content: buildRecordsReportHtml(exportRows(), "Patient Records") });
+        } }, "Export"),
+        h("button", { type: "button", className: "react-secondary-button", disabled: !canExport, onClick: () => {
+          if (!canExport) return;
+          downloadTextFile(exportName("patient_records_excel", "csv"), buildExportCsv(exportRows()), "application/vnd.ms-excel");
+        } }, "Excel")
+      )
+    ),
+    h("div", { className: "records-stat-grid" },
+      h(StatCard, { label: "Patient Records", value: `${summary.monthlyRecords} / ${summary.yearlyRecords}`, subtext: "This month / This year" }),
+      h(StatCard, { label: "Records Today", value: String(summary.todaysRecords), subtext: "New records for today" }),
+      h(StatCard, { label: "Records Value", value: `${formatCurrency(summary.monthlyRecordsValue)} / ${formatCurrency(summary.yearlyRecordsValue)}`, subtext: "This month / This year" })
+    ),
+    h(RecordsFilters, {
+      filters,
+      recordsViewDate,
+      onFiltersChange: (patch) => setFilters((previous) => ({ ...previous, ...patch })),
+      onDateChange: setRecordsViewDate,
+      onClear: () => setFilters({ filterType: "all", searchQuery: "", searchAllRecords: false, paymentStatus: "all" })
+    }),
+    h("section", { className: "records-panel" },
+      h("div", { className: "records-modal-header" },
+        h("h3", null, `Daily Log (${filteredRecords.length} record${filteredRecords.length === 1 ? "" : "s"})`),
+        h("button", { type: "button", className: "react-secondary-button", disabled: filteredRecords.length === 0 || filters.searchAllRecords, onClick: () => {
+          const printView = filteredRecords;
+          const popup = window.open("", "_blank");
+          if (!popup) return;
+          popup.document.write(`<html><body><h1>Patient Records</h1><p>Records for: ${filters.searchAllRecords ? "All Records" : recordsViewDate.toLocaleDateString("en-CA")}</p><table>${printView.map((order) => `<tr><td>${order.patientName}</td><td>${order.pid}</td><td>${formatCurrency(order.total)}</td><td>${order.status}</td></tr>`).join("")}</table></body></html>`);
+          popup.document.close();
+          popup.print();
+        } }, "Print Daily Record")
+      ),
+      filteredRecords.length === 0
+        ? h("div", { className: "records-empty" }, "No records found for the selected filter.")
+        : h("div", { className: "records-list" }, filteredRecords.map((order) => h(RecordCard, { key: `${order.id}-${order.displayLabel}`, order, onOpen: setSelectedId })))
+    ),
+    deletePrepared ? h(DeleteRecordModal, { prepared: deletePrepared, onCancel: () => setDeletePrepared(null), onConfirm: confirmDeleteRecord }) : null,
+    h(RecordDetailModal, {
+      order: selectedOrder,
+      companyProfile: data.companyProfile,
+      inventory: data.inventory,
+      currentUser: user,
+      onClose: () => setSelectedId(null),
+      onDelete: handleDelete,
+      onPrintReceipt: setReceiptOrder,
+      onPaymentMethodChange: async (id, method) => {
+        const order = data.orders.find((item) => String(item.id) === String(id));
+        await applyOrderUpdate(preparePaymentMethodUpdate(order, method));
+      },
+      onSplitChange: async (id, method, value) => {
+        const order = data.orders.find((item) => String(item.id) === String(id));
+        await applyOrderUpdate(prepareSplitPaymentUpdate(order, method, value));
+      },
+      onMarkPaid: async (id) => {
+        const order = data.orders.find((item) => String(item.id) === String(id));
+        const result = prepareMarkFullyPaid(order);
+        if (result.ok) {
+          await applyOrderUpdate(result);
+          setReceiptOrder(result.order);
+        }
+      }
+    }),
+    h(ReceiptPreviewModal, {
+      order: receiptOrder,
+      companyProfile: data.companyProfile,
+      inventory: data.inventory,
+      onClose: () => setReceiptOrder(null)
+    }),
+    exportPreview ? h(ExportPreviewModal, {
+      preview: exportPreview,
+      onClose: () => setExportPreview(null),
+      onDownload: () => {
+        downloadTextFile(exportPreview.name, exportPreview.content, exportPreview.type);
+        setExportPreview(null);
+      }
+    }) : null
+  );
+}
+
+module.exports = {
+  ReactRecordsModule,
+  RecordCard,
+  RecordDetailModal,
+  DeleteRecordModal,
+  RecordsFilters,
+  ReceiptPreviewModal,
+  StatCard
+};
+
+
+
+
+
+
