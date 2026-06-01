@@ -1,22 +1,70 @@
 ﻿"use strict";
 
 const React = require("react");
-const { BillingModule } = require("./billing/ReactBillingModule");
-const { ReactDraftsModule } = require("./drafts/ReactDraftsModule");
-const { ReactDashboardModule } = require("./dashboard/ReactDashboardModule");
-const { ReactRecordsModule } = require("./records/ReactRecordsModule");
-const { ReactInventoryModule } = require("./inventory/ReactInventoryModule");
-const { ReactPRManagementModule } = require("./pr-management/ReactPRManagementModule");
-const { ReactAuditModule } = require("./audit/ReactAuditModule");
-const { ReactSettingsModule } = require("./settings/ReactSettingsModule");
-const { ReactAnalysisModule } = require("./analysis/ReactAnalysisModule");
-const { ReactExpensesModule } = require("./expenses/ReactExpensesModule");
 const { appendAuditLog, createUser, VALID_ROLES } = require("./settings/settingsLogic");
 const { buildReceiptHTML } = require("./billing/receiptTemplate");
 const { ROUTES, DEFAULT_ROUTE, normalizeRoutePath, routeFromLocation } = require("./routing");
 
 const h = React.createElement;
 const SESSION_USER_KEY = "silhouette.react.currentUser";
+
+function perfMark(label, details = "") {
+  if (typeof window !== "undefined" && typeof window.__silhouettePerfMark === "function") {
+    window.__silhouettePerfMark(label, details);
+    return;
+  }
+  if (typeof console !== "undefined") console.info(`[PERF] ${label}${details ? ` ${details}` : ""}`);
+}
+
+function collectionSize(value) {
+  if (!Array.isArray(value)) return { count: 0, bytes: 0, duration: 0 };
+  const startedAt = performance.now();
+  let bytes = 0;
+  try {
+    bytes = new Blob([JSON.stringify(value)]).size;
+  } catch (error) {
+    bytes = 0;
+  }
+  return { count: value.length, bytes, duration: Math.round(performance.now() - startedAt) };
+}
+
+function summarizeStartupData(data = {}) {
+  const keys = ["users", "prList", "inventory", "orders", "auditLog", "drafts", "expenses"];
+  const parts = keys.map((key) => {
+    const size = collectionSize(data[key]);
+    return `${key}=${size.count}/${Math.round(size.bytes / 1024)}KB`;
+  });
+  if (data.counts && typeof data.counts === "object") {
+    parts.push(`counts=${Object.entries(data.counts).map(([key, value]) => `${key}:${value}`).join(",")}`);
+  }
+  parts.push("patients=not-returned-by-startup-api");
+  parts.push("syncQueue=not-returned-by-startup-api");
+  return parts.join(" ");
+}
+
+const routeModuleCache = {};
+const routeModuleLoaders = {
+  dashboard: () => require("./dashboard/ReactDashboardModule").ReactDashboardModule,
+  billing: () => require("./billing/ReactBillingModule").BillingModule,
+  drafts: () => require("./drafts/ReactDraftsModule").ReactDraftsModule,
+  records: () => require("./records/ReactRecordsModule").ReactRecordsModule,
+  inventory: () => require("./inventory/ReactInventoryModule").ReactInventoryModule,
+  "pr-management": () => require("./pr-management/ReactPRManagementModule").ReactPRManagementModule,
+  analysis: () => require("./analysis/ReactAnalysisModule").ReactAnalysisModule,
+  expenses: () => require("./expenses/ReactExpensesModule").ReactExpensesModule,
+  audit: () => require("./audit/ReactAuditModule").ReactAuditModule,
+  settings: () => require("./settings/ReactSettingsModule").ReactSettingsModule
+};
+
+function getRouteModule(moduleName) {
+  if (!routeModuleLoaders[moduleName]) return null;
+  if (!routeModuleCache[moduleName]) {
+    const startedAt = performance.now();
+    routeModuleCache[moduleName] = routeModuleLoaders[moduleName]();
+    perfMark(`Route module loaded: ${moduleName}`, `duration=${Math.round(performance.now() - startedAt)}ms`);
+  }
+  return routeModuleCache[moduleName];
+}
 
 class RouteErrorBoundary extends React.Component {
   constructor(props) {
@@ -347,6 +395,15 @@ const NAV_ICONS = Object.freeze({
   "/settings": "\u2699\uFE0F"
 });
 
+function findHeaderPatientMatches(orders = [], query = "", limit = 10) {
+  const lowered = String(query || "").trim().toLowerCase();
+  if (!lowered) return [];
+  return (Array.isArray(orders) ? orders : [])
+    .filter((order) => [order?.patientName, order?.pid, order?.contact, order?.phone, order?.reportNumber, order?.id]
+      .some((value) => String(value || "").toLowerCase().includes(lowered)))
+    .slice(0, limit);
+}
+
 function ShellUtilityPanel({ type, appData, onClose, onNavigate }) {
   const [query, setQuery] = React.useState("");
   const [selectedTests, setSelectedTests] = React.useState([]);
@@ -358,19 +415,29 @@ function ShellUtilityPanel({ type, appData, onClose, onNavigate }) {
   const companyProfile = appData && appData.companyProfile ? appData.companyProfile : {};
   const normalized = query.trim().toLowerCase();
   const testMatches = normalized
-    ? inventory.filter((item) => `${item.name || ""} ${item.category || ""}`.toLowerCase().includes(normalized)).slice(0, 8)
+    ? inventory.filter((item) => `${item?.name || ""} ${item?.category || ""}`.toLowerCase().includes(normalized)).slice(0, 8)
     : [];
   const patientMatches = normalized
     ? orders.filter((order) => [
-      order.patientName,
-      order.pid,
-      order.contact,
-      order.phone,
-      order.reportNumber,
-      order.id
+      order?.patientName,
+      order?.pid,
+      order?.contact,
+      order?.phone,
+      order?.reportNumber,
+      order?.id
     ].some((value) => String(value || "").toLowerCase().includes(normalized))).slice(0, 10)
     : [];
   const total = selectedTests.reduce((sum, item) => sum + Number(item.overridePrice != null ? item.overridePrice : item.price || 0), 0);
+  const selectedOrderServices = Array.isArray(selectedOrder?.services) ? selectedOrder.services : [];
+
+  React.useEffect(() => {
+    if (selectedOrder && !orders.some((order) => String(order?.id) === String(selectedOrder?.id))) {
+      setSelectedOrder(null);
+    }
+    if (receiptOrder && !orders.some((order) => String(order?.id) === String(receiptOrder?.id))) {
+      setReceiptOrder(null);
+    }
+  }, [orders, selectedOrder, receiptOrder]);
 
   function addCalculatorTest(item) {
     setSelectedTests((current) => [...current, { ...item, originalPrice: item.price, overridePrice: null }]);
@@ -414,10 +481,10 @@ function ShellUtilityPanel({ type, appData, onClose, onNavigate }) {
           h("input", { className: "shell-panel-input", value: query, onChange: (event) => setQuery(event.target.value), placeholder: "Search test name or category" }),
           h("div", { className: "shell-suggestion-list calculator-suggestion-list" },
             testMatches.map((item) => h("button", {
-              key: item.id || item.name,
+              key: item?.id || item?.name,
               type: "button",
               onClick: () => addCalculatorTest(item)
-            }, h("span", null, item.name), h("strong", null, Number(item.price || 0).toLocaleString())))
+            }, h("span", null, item?.name || "Unnamed test"), h("strong", null, Number(item?.price || 0).toLocaleString())))
           )
         ),
         h("aside", { className: "calculator-selected-card" },
@@ -455,10 +522,10 @@ function ShellUtilityPanel({ type, appData, onClose, onNavigate }) {
       type === "search" ? h(React.Fragment, null,
         h("input", { className: "shell-panel-input", value: query, onChange: (event) => setQuery(event.target.value), placeholder: "Search patient name, PID, phone, report number" }),
         h("div", { className: "shell-result-list" },
-          patientMatches.length === 0 ? h("p", null, "Search patient records.") : patientMatches.map((order) => h("article", { key: `${order.id}-${order.pid}-${order.date}` },
+          patientMatches.length === 0 ? h("p", null, "Search patient records.") : patientMatches.map((order) => h("article", { key: `${order?.id}-${order?.pid}-${order?.date}` },
             h("div", null,
-              h("strong", null, order.patientName || "Unknown Patient"),
-              h("span", null, `${order.pid || "-"} \u00B7 ${order.date || "-"} \u00B7 ${order.status || "-"}`)
+              h("strong", null, order?.patientName || "Unknown Patient"),
+              h("span", null, `${order?.pid || "-"} \u00B7 ${order?.date || "-"} \u00B7 ${order?.status || "-"}`)
             ),
             h("div", { className: "shell-result-actions" },
               h("button", { type: "button", onClick: () => setSelectedOrder(order) }, "View"),
@@ -470,22 +537,22 @@ function ShellUtilityPanel({ type, appData, onClose, onNavigate }) {
       selectedOrder ? h("div", { className: "modal-overlay shell-nested-modal", onClick: () => setSelectedOrder(null) },
         h("div", { className: "modal-content patient-modal", onClick: (event) => event.stopPropagation() },
           h("div", { className: "dashboard-modal-header" },
-            h("h3", null, selectedOrder.patientName || "Patient Details"),
+            h("h3", null, selectedOrder?.patientName || "Patient Details"),
             h("button", { type: "button", className: "react-secondary-button", onClick: () => setSelectedOrder(null) }, "Close")
           ),
           h("div", { className: "patient-detail-grid" },
-            h("div", null, h("span", null, "PID"), h("strong", null, selectedOrder.pid || "-")),
-            h("div", null, h("span", null, "Phone"), h("strong", null, selectedOrder.contact || selectedOrder.phone || "-")),
-            h("div", null, h("span", null, "Date"), h("strong", null, selectedOrder.date || "-")),
-            h("div", null, h("span", null, "Status"), h("strong", null, selectedOrder.status || "-")),
-            h("div", null, h("span", null, "Payment"), h("strong", null, selectedOrder.paymentMethod || "-")),
-            h("div", null, h("span", null, "Total"), h("strong", null, Number(selectedOrder.total || 0).toLocaleString()))
+            h("div", null, h("span", null, "PID"), h("strong", null, selectedOrder?.pid || "-")),
+            h("div", null, h("span", null, "Phone"), h("strong", null, selectedOrder?.contact || selectedOrder?.phone || "-")),
+            h("div", null, h("span", null, "Date"), h("strong", null, selectedOrder?.date || "-")),
+            h("div", null, h("span", null, "Status"), h("strong", null, selectedOrder?.status || "-")),
+            h("div", null, h("span", null, "Payment"), h("strong", null, selectedOrder?.paymentMethod || "-")),
+            h("div", null, h("span", null, "Total"), h("strong", null, Number(selectedOrder?.total || 0).toLocaleString()))
           ),
           h("h4", null, "Services"),
           h("div", { className: "patient-service-list" },
-            (selectedOrder.services || []).length === 0 ? h("p", null, "No services recorded.") : selectedOrder.services.map((service, index) => h("div", { key: index },
-              h("span", null, service.name || service.serviceName || String(service)),
-              h("strong", null, Number(service.price || service.amount || 0).toLocaleString())
+            selectedOrderServices.length === 0 ? h("p", null, "No services recorded.") : selectedOrderServices.map((service, index) => h("div", { key: index },
+              h("span", null, service?.name || service?.serviceName || String(service || "")),
+              h("strong", null, Number(service?.price || service?.amount || 0).toLocaleString())
             ))
           ),
           h("div", { className: "modal-footer-actions" },
@@ -557,23 +624,123 @@ function HeaderClock() {
   );
 }
 
+function WindowTitleBar({ title }) {
+  const [visible, setVisible] = React.useState(false);
+
+  React.useEffect(() => {
+    function handleMouseMove(event) {
+      if (event.clientY <= 3) setVisible(true);
+    }
+    function handleWindowLeave() {
+      setVisible(false);
+    }
+    window.addEventListener("mousemove", handleMouseMove);
+    document.addEventListener("mouseleave", handleWindowLeave);
+    window.addEventListener("blur", handleWindowLeave);
+    return () => {
+      window.removeEventListener("mousemove", handleMouseMove);
+      document.removeEventListener("mouseleave", handleWindowLeave);
+      window.removeEventListener("blur", handleWindowLeave);
+    };
+  }, []);
+
+  function callWindowApi(method) {
+    const api = window.electronAPI;
+    if (api && typeof api[method] === "function") {
+      api[method]();
+      return;
+    }
+    if (method === "closeApp") window.close();
+  }
+
+  return h(React.Fragment, null,
+    h("div", {
+      className: "react-window-sensor",
+      onMouseEnter: () => setVisible(true),
+      "aria-hidden": "true"
+    }),
+    h("div", {
+      className: `react-window-titlebar ${visible ? "visible" : ""}`,
+      onMouseEnter: () => setVisible(true),
+      onMouseLeave: () => setVisible(false),
+      "aria-hidden": visible ? "false" : "true"
+    },
+      h("div", { className: "react-window-drag-region" },
+        h("span", { className: "react-window-title" }, title || "Silhouette")
+      ),
+      h("div", { className: "react-window-controls", "aria-label": "Window controls" },
+        h("button", { type: "button", onClick: () => callWindowApi("minimizeApp"), "aria-label": "Minimize window", title: "Minimize" }, "-"),
+        h("button", { type: "button", onClick: () => callWindowApi("maximizeApp"), "aria-label": "Maximize window", title: "Maximize" }, "[]"),
+        h("button", { type: "button", className: "close", onClick: () => callWindowApi("closeApp"), "aria-label": "Close window", title: "Close" }, "X")
+      )
+    )
+  );
+}
+
 function AppShell({ currentPath, currentUser, appData, onNavigate, onLogout, children }) {
+  if (typeof window !== "undefined") {
+    window.__silhouetteRenderCounts = window.__silhouetteRenderCounts || {};
+    window.__silhouetteRenderCounts.AppShell = (window.__silhouetteRenderCounts.AppShell || 0) + 1;
+    if (window.__silhouetteRenderCounts.AppShell <= 5) perfMark("AppShell render", `count=${window.__silhouetteRenderCounts.AppShell}`);
+  }
   const [collapsed, setCollapsed] = React.useState(false);
+  const [drawerOpen, setDrawerOpen] = React.useState(false);
   const [panel, setPanel] = React.useState(null);
   const [headerSearch, setHeaderSearch] = React.useState("");
+  const [headerMatches, setHeaderMatches] = React.useState([]);
+  const [headerSearchLoading, setHeaderSearchLoading] = React.useState(false);
   const [headerPatient, setHeaderPatient] = React.useState(null);
   const [headerReceipt, setHeaderReceipt] = React.useState(null);
   const [closeConfirmOpen, setCloseConfirmOpen] = React.useState(false);
   const [draftCount, setDraftCount] = React.useState(() => appData && Array.isArray(appData.drafts) ? appData.drafts.length : 0);
   const routes = ROUTES.filter((route) => route.path !== "/legacy");
   const initials = currentUser && currentUser.fullName ? currentUser.fullName.slice(0, 1).toUpperCase() : "S";
-  const orders = appData && Array.isArray(appData.orders) ? appData.orders : [];
+  const orders = React.useMemo(() => appData && Array.isArray(appData.orders) ? appData.orders : [], [appData]);
   const companyProfile = appData && appData.companyProfile ? appData.companyProfile : {};
   const companyLogo = companyProfile.logo || "";
   const companyName = companyProfile.name || "Silhouette";
-  const headerMatches = headerSearch.trim()
-    ? orders.filter((order) => [order.patientName, order.pid, order.contact, order.phone].some((value) => String(value || "").toLowerCase().includes(headerSearch.trim().toLowerCase()))).slice(0, 6)
-    : [];
+  const headerPatientServices = Array.isArray(headerPatient?.services) ? headerPatient.services : [];
+  React.useEffect(() => {
+    const query = headerSearch.trim();
+    if (!query) {
+      setHeaderMatches([]);
+      setHeaderSearchLoading(false);
+      return undefined;
+    }
+
+    const localMatches = findHeaderPatientMatches(orders, query, 10);
+    setHeaderMatches(localMatches);
+    setHeaderSearchLoading(localMatches.length === 0);
+
+    let cancelled = false;
+    const api = window.electronAPI;
+    if (!api || typeof api.searchPatients !== "function") {
+      setHeaderSearchLoading(false);
+      return () => {
+        cancelled = true;
+      };
+    }
+    api.searchPatients(query, { limit: 10 })
+      .then((rows) => {
+        if (!cancelled) {
+          const remoteMatches = Array.isArray(rows) ? rows : [];
+          setHeaderMatches(remoteMatches.length ? remoteMatches : localMatches);
+        }
+      })
+      .catch((error) => {
+        if (!cancelled) {
+          console.error("[SEARCH] Patient autocomplete failed:", error);
+          setHeaderMatches(localMatches);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setHeaderSearchLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [headerSearch, orders]);
   React.useEffect(() => {
     function requestClose() {
       setCloseConfirmOpen(true);
@@ -634,7 +801,15 @@ function AppShell({ currentPath, currentUser, appData, onNavigate, onLogout, chi
   }, []);
 
 
-  return h("div", { className: `react-app-shell ${collapsed ? "sidebar-collapsed" : ""}` },
+  return h(React.Fragment, null,
+    h(WindowTitleBar, { title: companyName }),
+    h("div", { className: `react-app-shell ${collapsed ? "sidebar-collapsed" : ""} ${drawerOpen ? "sidebar-drawer-open" : ""}` },
+    h("button", {
+      type: "button",
+      className: "sidebar-drawer-scrim",
+      onClick: () => setDrawerOpen(false),
+      "aria-label": "Close navigation"
+    }),
     h("aside", { className: "react-shell-sidebar", "aria-label": "React Navigation" },
       h("div", { className: "sidebar-logo-row" },
         !collapsed && (companyLogo
@@ -653,7 +828,10 @@ function AppShell({ currentPath, currentUser, appData, onNavigate, onLogout, chi
           key: route.path,
           type: "button",
           className: currentPath === route.path ? "active" : "",
-          onClick: () => onNavigate(route.path),
+          onClick: () => {
+            onNavigate(route.path);
+            setDrawerOpen(false);
+          },
           title: route.label
         },
           h("span", { className: "nav-icon" }, NAV_ICONS[route.path] || "\u2022"),
@@ -676,6 +854,12 @@ function AppShell({ currentPath, currentUser, appData, onNavigate, onLogout, chi
     h("div", { className: "react-shell-workspace" },
       h("header", { className: "react-shell-header" },
         h("div", { className: "header-tool-left" },
+          h("button", {
+            className: "shell-action-button sidebar-drawer-toggle",
+            type: "button",
+            onClick: () => setDrawerOpen((value) => !value),
+            "aria-label": drawerOpen ? "Close navigation" : "Open navigation"
+          }, "\u2630"),
           h("button", { className: "shell-action-button calculator-button", type: "button", onClick: () => setPanel("calculator"), "aria-label": "Open test price calculator" }, "\u{1F9EE}")
         ),
         h("div", { className: "header-search-wrap" },
@@ -685,10 +869,11 @@ function AppShell({ currentPath, currentUser, appData, onNavigate, onLogout, chi
             onChange: (event) => setHeaderSearch(event.target.value),
             placeholder: "Search patients, reports, PID, phone..."
           }),
-          headerMatches.length ? h("div", { className: "header-search-results" },
-            headerMatches.map((order) => h("button", { key: `${order.id}-${order.pid}-${order.date}`, type: "button", onClick: () => { setHeaderPatient(order); setHeaderSearch(""); } },
-              h("strong", null, order.patientName || "Unknown Patient"),
-              h("span", null, `${order.pid || "-"} \u00B7 ${order.contact || order.phone || "-"} \u00B7 ${order.status || "-"}`)
+          headerMatches.length || headerSearchLoading ? h("div", { className: "header-search-results" },
+            headerSearchLoading && !headerMatches.length ? h("div", { className: "module-muted" }, "Searching...") : null,
+            headerMatches.map((order) => h("button", { key: `${order?.id}-${order?.pid}-${order?.date}-${order?.time}`, type: "button", onClick: () => { setHeaderPatient(order); setHeaderSearch(""); setHeaderMatches([]); } },
+              h("strong", null, order?.patientName || "Unknown Patient"),
+              h("span", null, `${order?.pid || "-"} \u00B7 ${order?.contact || order?.phone || "-"} \u00B7 ${order?.status || "-"}`)
             ))
           ) : null
         ),
@@ -704,22 +889,22 @@ function AppShell({ currentPath, currentUser, appData, onNavigate, onLogout, chi
     headerPatient ? h("div", { className: "modal-overlay", onClick: () => setHeaderPatient(null) },
       h("div", { className: "modal-content patient-modal", onClick: (event) => event.stopPropagation() },
         h("div", { className: "dashboard-modal-header" },
-          h("h3", null, headerPatient.patientName || "Patient Details"),
+          h("h3", null, headerPatient?.patientName || "Patient Details"),
           h("button", { type: "button", className: "react-secondary-button", onClick: () => setHeaderPatient(null) }, "Close")
         ),
         h("div", { className: "patient-detail-grid" },
-          h("div", null, h("span", null, "PID"), h("strong", null, headerPatient.pid || "-")),
-          h("div", null, h("span", null, "Phone"), h("strong", null, headerPatient.contact || headerPatient.phone || "-")),
-          h("div", null, h("span", null, "Date"), h("strong", null, headerPatient.date || "-")),
-          h("div", null, h("span", null, "Status"), h("strong", null, headerPatient.status || "-")),
-          h("div", null, h("span", null, "Payment"), h("strong", null, headerPatient.paymentMethod || "-")),
-          h("div", null, h("span", null, "Total"), h("strong", null, Number(headerPatient.total || 0).toLocaleString()))
+          h("div", null, h("span", null, "PID"), h("strong", null, headerPatient?.pid || "-")),
+          h("div", null, h("span", null, "Phone"), h("strong", null, headerPatient?.contact || headerPatient?.phone || "-")),
+          h("div", null, h("span", null, "Date"), h("strong", null, headerPatient?.date || "-")),
+          h("div", null, h("span", null, "Status"), h("strong", null, headerPatient?.status || "-")),
+          h("div", null, h("span", null, "Payment"), h("strong", null, headerPatient?.paymentMethod || "-")),
+          h("div", null, h("span", null, "Total"), h("strong", null, Number(headerPatient?.total || 0).toLocaleString()))
         ),
         h("h4", null, "Services"),
         h("div", { className: "patient-service-list" },
-          (headerPatient.services || []).length === 0 ? h("p", null, "No services recorded.") : headerPatient.services.map((service, index) => h("div", { key: index },
-            h("span", null, service.name || service.serviceName || String(service)),
-            h("strong", null, Number(service.price || service.amount || 0).toLocaleString())
+          headerPatientServices.length === 0 ? h("p", null, "No services recorded.") : headerPatientServices.map((service, index) => h("div", { key: index },
+            h("span", null, service?.name || service?.serviceName || String(service || "")),
+            h("strong", null, Number(service?.price || service?.amount || 0).toLocaleString())
           ))
         ),
         h("div", { className: "modal-footer-actions" },
@@ -745,10 +930,16 @@ function AppShell({ currentPath, currentUser, appData, onNavigate, onLogout, chi
     ) : null,
     closeConfirmOpen ? h(CloseConfirmationModal, { onCancel: () => setCloseConfirmOpen(false), onConfirm: confirmAppClose }) : null,
     h(ShellUtilityPanel, { type: panel, appData, onClose: () => setPanel(null), onNavigate })
+    )
   );
 }
 
 function App({ initialPath, electronAPI, initialUser, initialData }) {
+  if (typeof window !== "undefined") {
+    window.__silhouetteRenderCounts = window.__silhouetteRenderCounts || {};
+    window.__silhouetteRenderCounts.App = (window.__silhouetteRenderCounts.App || 0) + 1;
+    if (window.__silhouetteRenderCounts.App <= 8) perfMark("App.jsx render", `count=${window.__silhouetteRenderCounts.App}`);
+  }
   const [currentPath, setCurrentPath] = React.useState(initialPath || routeFromLocation(window.location));
   const [currentUser, setCurrentUser] = React.useState(() => sanitizeUser(initialUser) || readStoredUser());
   const [pendingUser, setPendingUser] = React.useState(null);
@@ -757,6 +948,28 @@ function App({ initialPath, electronAPI, initialUser, initialData }) {
   const [authLoading, setAuthLoading] = React.useState(!initialData);
   const [successState, setSuccessState] = React.useState(null);
   const [successSeconds, setSuccessSeconds] = React.useState(4);
+  const firstCommitLogged = React.useRef(false);
+  const startupReadyNotified = React.useRef(false);
+
+  function notifyStartupReady(reason = "startup-ready") {
+    if (startupReadyNotified.current) return;
+    startupReadyNotified.current = true;
+    perfMark("startup ready for background work", reason);
+    const api = electronAPI || window.electronAPI;
+    if (api && typeof api.notifyStartupUiReady === "function") {
+      api.notifyStartupUiReady();
+    }
+  }
+
+  React.useLayoutEffect(() => {
+    if (firstCommitLogged.current) return;
+    firstCommitLogged.current = true;
+    perfMark("App.jsx mounted", `path=${currentPath} authenticated=${Boolean(currentUser)}`);
+    requestAnimationFrame(() => {
+      perfMark("first committed UI rendered");
+      if (initialData) notifyStartupReady("initial-data-present");
+    });
+  }, [currentPath, currentUser]);
 
   React.useEffect(() => {
     function handleHashChange() {
@@ -769,23 +982,37 @@ function App({ initialPath, electronAPI, initialUser, initialData }) {
   React.useEffect(() => {
     let cancelled = false;
     const api = electronAPI || window.electronAPI;
-    if (initialData || !api || typeof api.loadData !== "function") {
+    const loadStartup = api && typeof api.loadStartupData === "function" ? api.loadStartupData : (api && typeof api.loadData === "function" ? api.loadData : null);
+    if (initialData || !loadStartup) {
       setAuthLoading(false);
+      notifyStartupReady(initialData ? "initial-data-present" : "startup-load-unavailable");
       return () => { cancelled = true; };
     }
 
     setAuthLoading(true);
-    api.loadData()
+    const loadStartedAt = performance.now();
+    const loadLabel = api && typeof api.loadStartupData === "function" ? "api.loadStartupData" : "api.loadData";
+    perfMark(`${loadLabel} started`);
+    loadStartup()
       .then((data) => {
         if (!cancelled) {
           const nextData = data || {};
+          const sizeStartedAt = performance.now();
+          const sizeSummary = summarizeStartupData(nextData);
+          perfMark(`${loadLabel} data size calculated`, `duration=${Math.round(performance.now() - sizeStartedAt)}ms ${sizeSummary}`);
           window.SilhouetteReactData = nextData;
           setAuthData(nextData);
           setAuthError("");
+          perfMark(`${loadLabel} completed`, `duration=${Math.round(performance.now() - loadStartedAt)}ms ${sizeSummary}`);
+          notifyStartupReady(`${loadLabel} completed`);
         }
       })
       .catch((error) => {
-        if (!cancelled) setAuthError(error && error.message ? error.message : "Unable to load users.");
+        if (!cancelled) {
+          perfMark(`${loadLabel} failed`, error && error.message ? error.message : "unknown");
+          setAuthError(error && error.message ? error.message : "Unable to load users.");
+          notifyStartupReady(`${loadLabel} failed`);
+        }
       })
       .finally(() => {
         if (!cancelled) setAuthLoading(false);
@@ -860,13 +1087,15 @@ function App({ initialPath, electronAPI, initialUser, initialData }) {
   }
 
   async function handleSignup(form) {
-    const prepared = prepareSignupData(authData || {}, form);
+    const api = electronAPI || window.electronAPI;
+    let baseData = authData || {};
+    const prepared = prepareSignupData(baseData, form);
     if (!prepared.ok) {
+      setAuthLoading(false);
       setAuthError((prepared.errors || ["Unable to create account."]).join(" "));
       return;
     }
 
-    const api = electronAPI || window.electronAPI;
     if (!api || typeof api.saveData !== "function") {
       setAuthError("Unable to save account. Storage adapter is unavailable.");
       return;
@@ -874,6 +1103,33 @@ function App({ initialPath, electronAPI, initialUser, initialData }) {
 
     setAuthLoading(true);
     try {
+      if (baseData.startupOnly) {
+        if (typeof api.createUserAccount !== "function") {
+          throw new Error("Storage adapter does not support lightweight account creation.");
+        }
+        const createdUser = prepared.data.users[prepared.data.users.length - 1];
+        const createdAudit = Array.isArray(prepared.data.auditLog) ? prepared.data.auditLog[0] : null;
+        const result = await api.createUserAccount({
+          user: createdUser,
+          audit: createdAudit,
+          currentUser: prepared.user
+        });
+        if (!result || result.success === false) {
+          throw new Error(result && result.error ? result.error : "Unable to create account.");
+        }
+        const nextData = {
+          ...baseData,
+          users: [...(baseData.users || []), result.user || createdUser],
+          auditLog: result.audit ? [result.audit] : []
+        };
+        window.SilhouetteReactData = nextData;
+        setAuthData(nextData);
+        setPendingUser(prepared.user);
+        writeStoredUser(prepared.user);
+        setAuthError("");
+        setSuccessState({ type: "signup", user: prepared.user });
+        return;
+      }
       await api.saveData(prepared.data);
       window.SilhouetteReactData = prepared.data;
       setAuthData(prepared.data);
@@ -908,75 +1164,77 @@ function App({ initialPath, electronAPI, initialUser, initialData }) {
   function renderRoute() {
     const route = ROUTES.find((item) => item.path === currentPath) || ROUTES.find((item) => item.path === DEFAULT_ROUTE);
     if (!route) return h(LegacyFallbackView);
+    const RouteModule = getRouteModule(route.module);
+    const routeInitialData = authData && !authData.startupOnly ? authData : null;
     if (route.module === "dashboard") {
-      return h(ReactDashboardModule, {
+      return h(RouteModule, {
         currentUser,
         electronAPI: electronAPI || window.electronAPI,
-        initialData: authData,
+        initialData: routeInitialData,
         onNavigate: navigate
       });
     }
     if (route.module === "billing") {
-      return h(BillingModule, {
+      return h(RouteModule, {
         currentUser,
         electronAPI: electronAPI || window.electronAPI,
-        initialData: authData
+        initialData: routeInitialData
       });
     }
     if (route.module === "drafts") {
-      return h(ReactDraftsModule, {
+      return h(RouteModule, {
         electronAPI: electronAPI || window.electronAPI,
-        initialData: authData,
+        initialData: routeInitialData,
         onNavigate: navigate
       });
     }
     if (route.module === "records") {
-      return h(ReactRecordsModule, {
+      return h(RouteModule, {
         currentUser,
         electronAPI: electronAPI || window.electronAPI,
-        initialData: authData
+        initialData: routeInitialData
       });
     }
     if (route.module === "inventory") {
-      return h(ReactInventoryModule, {
+      return h(RouteModule, {
         currentUser,
         electronAPI: electronAPI || window.electronAPI,
-        initialData: authData
+        initialData: routeInitialData
       });
     }
     if (route.module === "pr-management") {
-      return h(ReactPRManagementModule, {
+      return h(RouteModule, {
         currentUser,
         electronAPI: electronAPI || window.electronAPI,
-        initialData: authData
+        initialData: routeInitialData
       });
     }
     if (route.module === "analysis") {
-      return h(ReactAnalysisModule, {
+      return h(RouteModule, {
         currentUser,
         electronAPI: electronAPI || window.electronAPI,
-        initialData: authData
+        initialData: routeInitialData
       });
     }
     if (route.module === "expenses") {
-      return h(ReactExpensesModule, {
+      return h(RouteModule, {
         currentUser,
         electronAPI: electronAPI || window.electronAPI,
-        initialData: authData
+        initialData: routeInitialData
       });
     }
     if (route.module === "audit") {
-      return h(ReactAuditModule, {
+      return h(RouteModule, {
         currentUser,
         electronAPI: electronAPI || window.electronAPI,
-        initialData: authData
+        initialData: routeInitialData
       });
     }
     if (route.module === "settings") {
-      return h(ReactSettingsModule, {
+      return h(RouteModule, {
         currentUser,
         electronAPI: electronAPI || window.electronAPI,
-        initialData: authData
+        initialData: routeInitialData
       });
     }
     if (route.module === "legacy") return h(LegacyFallbackView);
@@ -994,24 +1252,30 @@ function App({ initialPath, electronAPI, initialUser, initialData }) {
     const greeting = successState.type === "signup"
       ? { greeting: `Welcome, ${successState.user.fullName}`, message: "Account Created Successfully" }
       : greetingFor(successState.user);
-    return h(SuccessView, {
-      title: "Welcome to your dashboard",
-      greeting: greeting.greeting,
-      message: greeting.message,
-      seconds: successSeconds
-    });
+    return h(React.Fragment, null,
+      h(WindowTitleBar, { title: authData?.companyProfile?.name || "Silhouette" }),
+      h(SuccessView, {
+        title: "Welcome to your dashboard",
+        greeting: greeting.greeting,
+        message: greeting.message,
+        seconds: successSeconds
+      })
+    );
   }
 
   if (!currentUser) {
-    return h(LoginView, {
-      loading: authLoading,
-      error: authError,
-      onLogin: handleLogin,
-      onSignup: handleSignup,
-      onLegacy: openLegacy,
-      media: { src: "./assets/login-glass-loop.mp4", type: "video" },
-      companyProfile: authData && authData.companyProfile ? authData.companyProfile : {}
-    });
+    return h(React.Fragment, null,
+      h(WindowTitleBar, { title: authData?.companyProfile?.name || "Silhouette" }),
+      h(LoginView, {
+        loading: authLoading,
+        error: authError,
+        onLogin: handleLogin,
+        onSignup: handleSignup,
+        onLegacy: openLegacy,
+        media: { src: "./assets/login-glass-loop.mp4", type: "video" },
+        companyProfile: authData && authData.companyProfile ? authData.companyProfile : {}
+      })
+    );
   }
 
   return h(AppShell, { currentPath, currentUser, appData: authData, onNavigate: navigate, onLogout: handleLogout },

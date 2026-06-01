@@ -5,6 +5,16 @@ const { createRoot } = require("react-dom/client");
 const { App } = require("./App.jsx");
 const { routeFromLocation, shouldMountReact } = require("./routing");
 
+function perfMark(label, details = "") {
+  if (typeof window !== "undefined" && typeof window.__silhouettePerfMark === "function") {
+    window.__silhouettePerfMark(label, details);
+    return;
+  }
+  if (typeof console !== "undefined") console.info(`[PERF] ${label}${details ? ` ${details}` : ""}`);
+}
+
+perfMark("React bundle loaded");
+
 function ensureReactRoot() {
   let root = document.getElementById("react-root");
   if (!root) {
@@ -17,6 +27,7 @@ function ensureReactRoot() {
 
 function applyReactShellStyles() {
   if (document.getElementById("react-foundation-styles")) return;
+  const startedAt = performance.now();
   const style = document.createElement("style");
   style.id = "react-foundation-styles";
   style.textContent = `
@@ -640,10 +651,16 @@ function applyReactShellStyles() {
       margin: 0 auto;
     }
     .react-shell-header {
-      grid-template-columns: auto minmax(420px, 1fr) auto;
-      gap: 18px;
+      display: grid;
+      grid-template-columns: auto minmax(320px, 1fr) auto;
+      gap: 16px;
       align-items: center;
       overflow: visible;
+      margin: 14px 18px 0;
+      min-height: 76px;
+      border: 1px solid rgba(255,255,255,0.78);
+      border-radius: 28px;
+      background: linear-gradient(145deg, rgba(255,255,255,0.92), rgba(239,246,255,0.78));
     }
     .header-tool-left, .react-shell-actions {
       display: flex;
@@ -651,29 +668,38 @@ function applyReactShellStyles() {
       gap: 12px;
     }
     .header-search-wrap {
+      position: relative;
+      display: grid;
+      grid-template-columns: 28px minmax(0, 1fr);
+      align-items: center;
+      gap: 8px;
       width: min(760px, 100%);
-      min-height: 56px;
+      min-height: 52px;
       margin: 0 auto;
-      border: 1px solid rgba(255,255,255,0.78);
-      border-radius: 999px;
-      background: linear-gradient(145deg, rgba(255,255,255,0.96), rgba(239,246,255,0.88));
-      box-shadow: 0 18px 42px rgba(15,23,42,0.10), inset 0 1px 0 rgba(255,255,255,0.96);
-      animation: header-soft-float 7s ease-in-out infinite;
+      padding: 0 18px;
+      border: 1px solid rgba(191,219,254,0.86);
+      border-radius: 18px;
+      background: rgba(255,255,255,0.82);
+      box-shadow: inset 0 1px 0 rgba(255,255,255,0.96), 0 14px 32px rgba(15,51,155,0.08);
     }
     .header-search-wrap input {
-      min-height: 52px;
+      width: 100%;
+      min-height: 50px;
+      border: 0;
+      outline: 0;
+      background: transparent;
+      color: #10205c;
       font-size: 15px;
       font-weight: 750;
     }
     .shell-action-button {
       width: 54px;
       height: 54px;
-      border-radius: 21px;
-      border: 1px solid rgba(255,255,255,0.76);
-      background: linear-gradient(145deg, #ffffff, #eaf2ff);
-      box-shadow: 0 16px 34px rgba(15,23,42,0.10), inset 0 1px 0 rgba(255,255,255,0.96);
+      border-radius: 18px;
+      border: 1px solid rgba(191,219,254,0.86);
+      background: rgba(255,255,255,0.82);
+      box-shadow: inset 0 1px 0 rgba(255,255,255,0.96), 0 14px 32px rgba(15,51,155,0.08);
       font-size: 22px;
-      animation: header-soft-float 7.5s ease-in-out infinite;
     }
     .calculator-button { animation-delay: -2.2s; }
     .shell-action-button:hover {
@@ -682,14 +708,12 @@ function applyReactShellStyles() {
     }
     .shell-date-time {
       min-width: 270px;
-      padding: 10px 18px;
-      border-radius: 24px;
-      border: 1px solid rgba(255,255,255,0.78);
-      background: linear-gradient(145deg, rgba(255,255,255,0.94), rgba(232,242,255,0.86));
-      box-shadow: 0 18px 42px rgba(15,23,42,0.10), inset 0 1px 0 rgba(255,255,255,0.96);
+      padding: 8px 14px;
+      border-radius: 18px;
+      border: 1px solid rgba(191,219,254,0.86);
+      background: rgba(255,255,255,0.82);
+      box-shadow: inset 0 1px 0 rgba(255,255,255,0.96), 0 14px 32px rgba(15,51,155,0.08);
       text-align: right;
-      animation: header-soft-float 8s ease-in-out infinite;
-      animation-delay: -4s;
     }
     .shell-device-date {
       color: #475569;
@@ -2721,6 +2745,226 @@ function applyReactShellStyles() {
     @keyframes success-progress { 0% { transform: scaleX(0); } 100% { transform: scaleX(1); } }
     @keyframes particle-float { 0%, 100% { transform: translateY(0); opacity: .34; } 50% { transform: translateY(-18px); opacity: 1; } }
     @media (max-width: 980px) { .auth-card { width: min(94vw, 760px); height: min(850px, 90vh); min-height: 0; grid-template-columns: 1fr; grid-template-rows: minmax(0, 1fr) 32%; padding: 14px; } .auth-card.signup-mode .form-panel, .auth-card.signup-mode .visual-panel { transform: none; } .visual-panel { min-height: 0; order: -1; } .form-panel { padding: 20px 18px; } .auth-logo { margin-bottom: 10px; } .auth-logo-mark { width: 44px; height: 44px; } .auth-copy h1 { font-size: 24px; } .auth-tabs { width: 100%; } .auth-quote { bottom: 34px; } }
+
+    /* React auth responsiveness: fold login/signup card without clipping form controls. */
+    .auth-screen {
+      width: 100vw;
+      max-width: 100vw;
+      min-width: 0;
+      box-sizing: border-box;
+    }
+    .auth-card,
+    .auth-panel,
+    .auth-form,
+    .auth-form-scroll,
+    .auth-form-footer {
+      min-width: 0;
+      max-width: 100%;
+      box-sizing: border-box;
+    }
+    @media (max-width: 1320px) {
+      .auth-screen {
+        padding: clamp(18px, 2.4vw, 28px);
+      }
+      .auth-card {
+        width: min(94vw, 1120px);
+        height: min(820px, calc(100vh - 56px));
+        grid-template-columns: minmax(0, 0.92fr) minmax(0, 1fr);
+        gap: clamp(14px, 1.8vw, 22px);
+        border-radius: 34px;
+      }
+      .form-panel {
+        padding: clamp(18px, 2.6vh, 34px) clamp(20px, 3vw, 40px);
+      }
+    }
+    @media (max-width: 1100px) {
+      .auth-card {
+        width: min(96vw, 980px);
+        height: min(800px, calc(100vh - 40px));
+        grid-template-columns: minmax(360px, 0.96fr) minmax(0, 0.9fr);
+        gap: 16px;
+        padding: 16px;
+      }
+      .auth-logo {
+        margin-bottom: 12px;
+      }
+      .auth-copy {
+        margin-bottom: 16px;
+      }
+      .auth-copy h1 {
+        font-size: clamp(24px, 2.8vw, 30px);
+      }
+      .auth-form input,
+      .auth-form select {
+        height: 46px;
+      }
+      .auth-submit {
+        height: 52px;
+      }
+      .auth-toggle-copy {
+        margin-top: 12px;
+      }
+      .auth-legacy-link {
+        margin-top: 8px;
+      }
+    }
+    @media (max-width: 900px) {
+      .auth-screen {
+        place-items: stretch;
+        align-items: center;
+        justify-items: center;
+        min-height: 100vh;
+        height: 100vh;
+        overflow: hidden;
+        padding: clamp(10px, 2vw, 18px);
+      }
+      .auth-card {
+        width: min(100%, 720px);
+        height: calc(100vh - clamp(20px, 4vw, 36px));
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: minmax(0, 1fr) clamp(108px, 24vh, 190px);
+        gap: 12px;
+        padding: 12px;
+        border-radius: 28px;
+      }
+      .auth-card.signup-mode .form-panel,
+      .auth-card.signup-mode .visual-panel {
+        transform: none !important;
+      }
+      .form-panel {
+        order: 1;
+        height: auto;
+        min-height: 0;
+        padding: clamp(14px, 2.4vw, 22px);
+        overflow: hidden;
+        justify-content: flex-start;
+      }
+      .visual-panel {
+        order: 2;
+        min-height: 0;
+        border-radius: 22px;
+      }
+      .auth-media-panel {
+        border-radius: 22px;
+      }
+      .auth-logo {
+        margin-bottom: 8px;
+      }
+      .auth-logo-mark {
+        width: 42px;
+        height: 42px;
+      }
+      .auth-logo strong {
+        font-size: 18px;
+      }
+      .auth-copy {
+        margin-bottom: 10px;
+      }
+      .auth-copy h1 {
+        font-size: clamp(22px, 4vw, 26px);
+      }
+      .auth-copy p {
+        font-size: 13px;
+      }
+      .auth-form {
+        width: min(460px, 100%);
+      }
+      .auth-form-scroll {
+        gap: 10px;
+        padding-bottom: 10px;
+      }
+      .auth-form-footer {
+        padding-top: 10px;
+      }
+    }
+    @media (max-width: 620px) {
+      .auth-screen {
+        padding: 8px;
+      }
+      .auth-card {
+        width: 100%;
+        height: calc(100vh - 16px);
+        grid-template-rows: minmax(0, 1fr);
+        padding: 10px;
+        border-radius: 22px;
+      }
+      .visual-panel {
+        display: none;
+      }
+      .form-panel {
+        border-radius: 18px;
+        padding: 14px;
+      }
+      .auth-logo {
+        flex-direction: row;
+        align-self: stretch;
+        justify-content: center;
+        margin-bottom: 8px;
+      }
+      .auth-logo small {
+        display: none;
+      }
+      .auth-copy h1 {
+        font-size: 22px;
+      }
+      .auth-copy p {
+        font-size: 12px;
+      }
+      .auth-form label {
+        gap: 5px;
+      }
+      .auth-form input,
+      .auth-form select {
+        height: 44px;
+        border-radius: 16px;
+        padding: 0 14px;
+      }
+      .auth-password-field input {
+        padding-right: 68px;
+      }
+      .auth-icon-button {
+        min-width: 52px;
+        height: 32px;
+        top: 6px;
+      }
+      .auth-submit {
+        height: 48px;
+        border-radius: 18px;
+      }
+      .auth-toggle-copy {
+        flex-wrap: wrap;
+        gap: 2px 6px;
+        text-align: center;
+        font-size: 13px;
+      }
+      .auth-legacy-link {
+        width: 100%;
+      }
+    }
+    @media (max-height: 720px) {
+      .auth-card {
+        height: calc(100vh - 20px);
+      }
+      .auth-logo {
+        margin-bottom: 6px;
+      }
+      .auth-copy {
+        margin-bottom: 8px;
+      }
+      .auth-copy p {
+        margin-top: 4px;
+      }
+      .auth-form-scroll {
+        gap: 8px;
+      }
+      .auth-form input,
+      .auth-form select {
+        height: 42px;
+      }
+      .auth-submit {
+        height: 46px;
+      }
+    }
     #react-root .react-app-shell {
       font-size: 14px;
       font-weight: 400;
@@ -3299,11 +3543,28 @@ function applyReactShellStyles() {
     }
     .inventory-category-modal {
       width: min(1120px, calc(100vw - 56px)) !important;
+      max-height: 90vh !important;
+      overflow: hidden !important;
+      display: flex !important;
+      flex-direction: column !important;
+    }
+    .inventory-category-modal .inventory-modal-header {
+      position: sticky !important;
+      top: 0 !important;
+      z-index: 10 !important;
+      flex: 0 0 auto !important;
+    }
+    .inventory-category-modal-body {
+      flex: 1 1 auto !important;
+      min-height: 0 !important;
+      overflow-y: auto !important;
+      overscroll-behavior: contain !important;
+      padding-right: 4px !important;
     }
     .inventory-category-grid {
       grid-template-columns: minmax(0, 1fr) minmax(280px, 360px) !important;
-      max-height: calc(100vh - 260px);
-      overflow: hidden;
+      max-height: none !important;
+      overflow: visible !important;
     }
     .inventory-category-grid > table,
     .inventory-category-grid .inventory-table {
@@ -3588,6 +3849,103 @@ function applyReactShellStyles() {
     }
     .react-shell-main {
       padding: clamp(16px, 2.1vw, 28px);
+    }
+    .react-window-sensor {
+      position: fixed !important;
+      top: 0 !important;
+      left: 0 !important;
+      right: 0 !important;
+      z-index: 14001 !important;
+      height: 8px !important;
+      pointer-events: auto !important;
+      background: transparent !important;
+    }
+    .react-window-titlebar {
+      position: fixed !important;
+      top: 0 !important;
+      left: 0 !important;
+      right: 0 !important;
+      z-index: 14000 !important;
+      height: 42px !important;
+      display: flex !important;
+      align-items: center !important;
+      justify-content: space-between !important;
+      color: #0f255f !important;
+      background: rgba(255,255,255,0.86) !important;
+      border-bottom: 1px solid rgba(191,219,254,0.76) !important;
+      box-shadow: 0 18px 48px rgba(15,51,155,0.16), inset 0 1px 0 rgba(255,255,255,0.9) !important;
+      backdrop-filter: blur(18px) saturate(1.12) !important;
+      -webkit-backdrop-filter: blur(18px) saturate(1.12) !important;
+      transform: translateY(-110%) !important;
+      opacity: 0 !important;
+      -webkit-app-region: no-drag !important;
+      pointer-events: none !important;
+      user-select: none !important;
+      transition: transform 220ms ease, opacity 180ms ease !important;
+    }
+    .react-window-titlebar.visible {
+      transform: translateY(0) !important;
+      opacity: 1 !important;
+      pointer-events: auto !important;
+    }
+    .react-window-drag-region {
+      flex: 1 1 auto !important;
+      align-self: stretch !important;
+      display: flex !important;
+      align-items: center !important;
+      padding: 0 14px !important;
+      -webkit-app-region: drag !important;
+      min-width: 0 !important;
+    }
+    .react-window-title {
+      overflow: hidden !important;
+      text-overflow: ellipsis !important;
+      white-space: nowrap !important;
+      font-size: 12px !important;
+      font-weight: 850 !important;
+      color: #0f255f !important;
+    }
+    .react-window-controls {
+      flex: 0 0 auto !important;
+      height: 100% !important;
+      display: flex !important;
+      align-items: stretch !important;
+      -webkit-app-region: no-drag !important;
+    }
+    .react-window-controls button {
+      width: 46px !important;
+      height: 42px !important;
+      display: grid !important;
+      place-items: center !important;
+      border: 0 !important;
+      border-left: 1px solid rgba(191,219,254,0.58) !important;
+      border-radius: 0 !important;
+      color: #0f255f !important;
+      background: transparent !important;
+      font: inherit !important;
+      font-size: 13px !important;
+      font-weight: 900 !important;
+      cursor: pointer !important;
+    }
+    .react-window-controls button:hover {
+      color: #1d4ed8 !important;
+      background: rgba(219,234,254,0.92) !important;
+      transform: none !important;
+      box-shadow: none !important;
+    }
+    .react-window-controls button.close:hover {
+      color: #ffffff !important;
+      background: #dc2626 !important;
+    }
+    #react-root .react-app-shell {
+      height: 100vh !important;
+      min-height: 100vh !important;
+      padding: 16px !important;
+      box-sizing: border-box !important;
+    }
+    #react-root .react-shell-sidebar,
+    #react-root .react-shell-workspace {
+      height: calc(100vh - 68px) !important;
     }
     .auth-media-text-mask {
       position: absolute;
@@ -4932,9 +5290,671 @@ function applyReactShellStyles() {
       background: #ffffff;
       box-shadow: inset 0 1px 0 rgba(255,255,255,0.96), 0 10px 24px rgba(30,64,175,0.10);
     }
-    @media (max-width: 800px) { .react-shell-body { grid-template-columns: 1fr; } .react-shell-sidebar { flex-direction: row; overflow-x: auto; } }
+    /* React responsive stabilization: shell/header/sidebar/tables only. */
+    #react-root .sidebar-drawer-toggle,
+    #react-root .sidebar-drawer-scrim {
+      display: none;
+    }
+
+    #react-root .react-shell-header {
+      position: sticky !important;
+      top: 0 !important;
+      z-index: 60 !important;
+      min-height: 84px !important;
+      display: flex !important;
+      align-items: center !important;
+      justify-content: space-between !important;
+      gap: 20px !important;
+      margin: 0 !important;
+      padding: 14px 18px !important;
+      border: 0 !important;
+      border-radius: 30px !important;
+      color: #ffffff !important;
+      background: linear-gradient(145deg, rgba(49,91,255,.94), rgba(30,64,255,.92) 48%, rgba(9,33,166,.92)) !important;
+      box-shadow: 0 28px 74px rgba(30,64,255,.25), inset 0 1px 0 rgba(255,255,255,.34) !important;
+      -webkit-backdrop-filter: blur(18px) !important;
+      backdrop-filter: blur(18px) !important;
+      overflow: visible !important;
+    }
+    #react-root .header-tool-left,
+    #react-root .react-shell-actions {
+      flex: 0 0 auto !important;
+      display: flex !important;
+      align-items: center !important;
+      gap: 12px !important;
+      min-width: 0 !important;
+    }
+    #react-root .header-search-wrap {
+      position: relative !important;
+      flex: 1 1 420px !important;
+      width: auto !important;
+      max-width: 720px !important;
+      min-width: 220px !important;
+      height: 54px !important;
+      min-height: 54px !important;
+      display: flex !important;
+      align-items: center !important;
+      gap: 10px !important;
+      margin: 0 auto !important;
+      padding: 0 18px !important;
+      border: 0 !important;
+      border-radius: 999px !important;
+      color: #1e40ff !important;
+      background: rgba(255,255,255,.94) !important;
+      box-shadow: inset 7px 8px 18px rgba(32,64,155,.10), inset -8px -8px 18px rgba(255,255,255,.95), 0 18px 38px rgba(4,18,110,.18) !important;
+      animation: none !important;
+    }
+    #react-root .header-search-wrap input {
+      flex: 1 1 auto !important;
+      min-width: 0 !important;
+      width: 100% !important;
+      height: 100% !important;
+      min-height: 0 !important;
+      border: 0 !important;
+      outline: 0 !important;
+      background: transparent !important;
+      color: #0d1d58 !important;
+      font: inherit !important;
+      font-weight: 800 !important;
+    }
+    #react-root .header-search-wrap input::placeholder {
+      color: #6b7db8 !important;
+    }
+    #react-root .header-search-results {
+      position: absolute !important;
+      top: calc(100% + 10px) !important;
+      left: 0 !important;
+      right: 0 !important;
+      z-index: 10030 !important;
+      max-height: min(420px, calc(100vh - 160px)) !important;
+      overflow-y: auto !important;
+      min-width: 0 !important;
+    }
+    #react-root .shell-date-time {
+      min-width: 280px !important;
+      max-width: 340px !important;
+    }
+
+    #react-root .dashboard-premium-action-grid,
+    #react-root .dashboard-premium-payment-grid,
+    #react-root .dashboard-premium-stats-grid,
+    #react-root .dashboard-nav-grid,
+    #react-root .dashboard-summary-grid,
+    #react-root .dashboard-payment-grid,
+    #react-root .records-stat-grid,
+    #react-root .inventory-stat-grid,
+    #react-root .module-stat-grid,
+    #react-root .expense-summary-grid,
+    #react-root .expense-chart-grid,
+    #react-root .expense-profit-grid {
+      display: grid !important;
+      grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)) !important;
+      gap: 18px !important;
+      align-items: stretch !important;
+    }
+    #react-root .dashboard-premium-action-card,
+    #react-root .dashboard-premium-payment-card,
+    #react-root .dashboard-premium-stat-card,
+    #react-root .dashboard-nav-card,
+    #react-root .dashboard-summary-card,
+    #react-root .records-stat-card,
+    #react-root .inventory-stat-card,
+    #react-root .module-stat-card,
+    #react-root .expense-summary-card {
+      min-width: 0 !important;
+      height: 100% !important;
+      overflow-wrap: anywhere !important;
+    }
+
+    #react-root .dashboard-modal-table-wrap,
+    #react-root .inventory-table-wrapper,
+    #react-root .expense-table-wrap,
+    #react-root :is(.module-panel, .dashboard-panel, .inventory-panel, .expense-panel, .audit-panel):has(table) {
+      max-width: 100% !important;
+      overflow-x: auto !important;
+      overflow-y: visible !important;
+      -webkit-overflow-scrolling: touch;
+    }
+    #react-root :is(.module-table, .dashboard-table, .inventory-table, .expense-table) {
+      width: max-content !important;
+      min-width: min(760px, 100%) !important;
+      max-width: none !important;
+      table-layout: auto !important;
+    }
+    #react-root :is(.module-table, .dashboard-table, .inventory-table, .expense-table) th,
+    #react-root :is(.module-table, .dashboard-table, .inventory-table, .expense-table) td {
+      white-space: nowrap !important;
+      overflow-wrap: normal !important;
+      word-break: normal !important;
+      vertical-align: top !important;
+    }
+
+    #react-root .modal-overlay,
+    #react-root .react-fullscreen-modal,
+    #react-root .shell-panel-overlay {
+      padding: clamp(12px, 2.4vw, 28px) !important;
+      overflow: hidden !important;
+    }
+    #react-root .modal-content,
+    #react-root .patient-modal,
+    #react-root .inventory-category-modal,
+    #react-root .inventory-edit-modal,
+    #react-root .module-modal,
+    #react-root .expense-modal-card,
+    #react-root .settings-dialog,
+    #react-root .records-detail-card,
+    #react-root .audit-detail-modal,
+    #react-root .shell-floating-panel {
+      width: min(var(--modal-target-width, 960px), calc(100vw - 32px)) !important;
+      max-height: calc(100vh - 32px) !important;
+      overflow-y: auto !important;
+      overflow-x: hidden !important;
+    }
+    #react-root .patient-modal {
+      --modal-target-width: 840px;
+    }
+
+    @media (min-width: 1400px) {
+      #react-root .react-app-shell {
+        grid-template-columns: 312px minmax(0, 1fr) !important;
+      }
+      #react-root .react-shell-sidebar {
+        width: 280px !important;
+      }
+    }
+
+    @media (min-width: 1200px) and (max-width: 1399px) {
+      #react-root .react-app-shell {
+        grid-template-columns: 284px minmax(0, 1fr) !important;
+        gap: 16px !important;
+      }
+      #react-root .react-shell-sidebar {
+        width: 258px !important;
+      }
+      #react-root .react-shell-main {
+        padding: 22px !important;
+      }
+    }
+
+    @media (min-width: 992px) and (max-width: 1199px) {
+      #react-root .react-app-shell {
+        grid-template-columns: 96px minmax(0, 1fr) !important;
+        gap: 14px !important;
+      }
+      #react-root .react-shell-sidebar {
+        width: 80px !important;
+        padding: 18px 10px !important;
+      }
+      #react-root .sidebar-logo-text,
+      #react-root .nav-label,
+      #react-root .sidebar-profile-text {
+        opacity: 0 !important;
+        width: 0 !important;
+        pointer-events: none !important;
+      }
+      #react-root .sidebar-menu button,
+      #react-root .sidebar-logout-button,
+      #react-root .sidebar-profile,
+      #react-root .sidebar-logo-row {
+        justify-content: center !important;
+      }
+      #react-root .react-shell-header {
+        gap: 14px !important;
+      }
+      #react-root .shell-date-time {
+        min-width: 246px !important;
+      }
+    }
+
+    @media (min-width: 768px) and (max-width: 991px) {
+      #react-root .react-app-shell {
+        grid-template-columns: 88px minmax(0, 1fr) !important;
+        gap: 12px !important;
+      }
+      #react-root .react-shell-sidebar {
+        width: 72px !important;
+        padding: 16px 8px !important;
+      }
+      #react-root .sidebar-logo-text,
+      #react-root .nav-label,
+      #react-root .sidebar-profile-text {
+        opacity: 0 !important;
+        width: 0 !important;
+        pointer-events: none !important;
+      }
+      #react-root .sidebar-menu button,
+      #react-root .sidebar-logout-button,
+      #react-root .sidebar-profile,
+      #react-root .sidebar-logo-row {
+        justify-content: center !important;
+      }
+      #react-root .react-shell-workspace {
+        grid-template-rows: auto minmax(0, 1fr) !important;
+      }
+      #react-root .react-shell-header {
+        display: grid !important;
+        grid-template-columns: auto minmax(0, 1fr) !important;
+        gap: 12px !important;
+      }
+      #react-root .header-search-wrap {
+        grid-column: 1 / -1 !important;
+        order: 1 !important;
+        width: 100% !important;
+        max-width: none !important;
+      }
+      #react-root .header-tool-left {
+        order: 2 !important;
+      }
+      #react-root .react-shell-actions {
+        order: 3 !important;
+        justify-content: flex-end !important;
+      }
+      #react-root .dashboard-premium-action-grid,
+      #react-root .dashboard-premium-payment-grid,
+      #react-root .dashboard-premium-stats-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+      }
+    }
+
+    @media (min-width: 600px) and (max-width: 767px) {
+      #react-root .react-app-shell {
+        grid-template-columns: minmax(0, 1fr) !important;
+        gap: 0 !important;
+        padding: 12px !important;
+      }
+      #react-root .sidebar-drawer-toggle {
+        display: grid !important;
+      }
+      #react-root .react-shell-sidebar {
+        position: fixed !important;
+        inset: 12px auto 12px 12px !important;
+        z-index: 10040 !important;
+        width: min(300px, calc(100vw - 32px)) !important;
+        height: auto !important;
+        transform: translateX(calc(-100% - 24px)) !important;
+        transition: transform 260ms cubic-bezier(.2,.8,.2,1) !important;
+      }
+      #react-root .sidebar-drawer-open .react-shell-sidebar {
+        transform: translateX(0) !important;
+      }
+      #react-root .sidebar-drawer-open .sidebar-drawer-scrim {
+        display: block !important;
+        position: fixed !important;
+        inset: 0 !important;
+        z-index: 10035 !important;
+        border: 0 !important;
+        background: rgba(7, 14, 48, 0.36) !important;
+        -webkit-backdrop-filter: blur(6px) !important;
+        backdrop-filter: blur(6px) !important;
+      }
+      #react-root .react-shell-header {
+        display: grid !important;
+        grid-template-columns: 1fr !important;
+        gap: 12px !important;
+      }
+      #react-root .header-search-wrap {
+        order: 1 !important;
+        width: 100% !important;
+        max-width: none !important;
+      }
+      #react-root .header-tool-left,
+      #react-root .react-shell-actions {
+        order: 2 !important;
+      }
+      #react-root .react-shell-actions,
+      #react-root .shell-date-time {
+        width: 100% !important;
+        max-width: none !important;
+      }
+      #react-root .dashboard-premium-action-grid,
+      #react-root .dashboard-premium-payment-grid,
+      #react-root .dashboard-premium-stats-grid,
+      #react-root .records-stat-grid,
+      #react-root .inventory-stat-grid,
+      #react-root .module-stat-grid,
+      #react-root .expense-summary-grid {
+        grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)) !important;
+      }
+    }
+
+    @media (max-width: 599px) {
+      #react-root .react-app-shell {
+        grid-template-columns: minmax(0, 1fr) !important;
+        padding: 8px !important;
+      }
+      #react-root .sidebar-drawer-toggle {
+        display: grid !important;
+      }
+      #react-root .react-shell-sidebar {
+        position: fixed !important;
+        inset: 8px auto 8px 8px !important;
+        z-index: 10040 !important;
+        width: min(292px, calc(100vw - 24px)) !important;
+        height: auto !important;
+        transform: translateX(calc(-100% - 20px)) !important;
+        transition: transform 260ms cubic-bezier(.2,.8,.2,1) !important;
+      }
+      #react-root .sidebar-drawer-open .react-shell-sidebar {
+        transform: translateX(0) !important;
+      }
+      #react-root .sidebar-drawer-open .sidebar-drawer-scrim {
+        display: block !important;
+        position: fixed !important;
+        inset: 0 !important;
+        z-index: 10035 !important;
+        border: 0 !important;
+        background: rgba(7, 14, 48, 0.36) !important;
+      }
+      #react-root .react-shell-header {
+        display: grid !important;
+        grid-template-columns: 1fr !important;
+        gap: 10px !important;
+        padding: 12px !important;
+        border-radius: 22px !important;
+      }
+      #react-root .header-tool-left,
+      #react-root .react-shell-actions,
+      #react-root .shell-date-time,
+      #react-root .header-search-wrap {
+        width: 100% !important;
+        max-width: none !important;
+        min-width: 0 !important;
+      }
+      #react-root .header-search-wrap {
+        order: 1 !important;
+      }
+      #react-root .header-tool-left,
+      #react-root .react-shell-actions {
+        order: 2 !important;
+      }
+      #react-root .react-shell-main {
+        padding: 10px !important;
+      }
+      #react-root .dashboard-premium-action-grid,
+      #react-root .dashboard-premium-payment-grid,
+      #react-root .dashboard-premium-stats-grid,
+      #react-root .dashboard-nav-grid,
+      #react-root .dashboard-summary-grid,
+      #react-root .records-stat-grid,
+      #react-root .inventory-stat-grid,
+      #react-root .module-stat-grid,
+      #react-root .expense-summary-grid {
+        grid-template-columns: 1fr !important;
+      }
+      #react-root .modal-content,
+      #react-root .patient-modal,
+      #react-root .expense-modal-card,
+      #react-root .records-detail-card {
+        width: calc(100vw - 16px) !important;
+        max-height: calc(100vh - 16px) !important;
+        padding: 16px !important;
+      }
+    }
+
+    @media (width: 1280px) and (height: 1024px) {
+      #react-root .react-app-shell {
+        grid-template-columns: 284px minmax(0, 1fr) !important;
+      }
+      #react-root .react-shell-sidebar {
+        width: 258px !important;
+      }
+      #react-root .react-shell-main {
+        padding: 22px !important;
+      }
+    }
+
+    /* Final React responsiveness repair layer. Keeps sidebar reopen/collapse deterministic. */
+    @media (min-width: 1200px) {
+      #react-root .react-app-shell:not(.sidebar-collapsed) {
+        grid-template-columns: 312px minmax(0, 1fr) !important;
+      }
+      #react-root .react-app-shell:not(.sidebar-collapsed) .react-shell-sidebar {
+        width: 280px !important;
+        padding: 18px 14px !important;
+      }
+      #react-root .react-app-shell.sidebar-collapsed {
+        grid-template-columns: 104px minmax(0, 1fr) !important;
+      }
+      #react-root .react-app-shell.sidebar-collapsed .react-shell-sidebar {
+        width: 72px !important;
+        padding: 18px 8px !important;
+      }
+    }
+    #react-root .react-shell-sidebar {
+      transition: width 260ms cubic-bezier(.2,.8,.2,1), padding 260ms cubic-bezier(.2,.8,.2,1), transform 260ms cubic-bezier(.2,.8,.2,1) !important;
+    }
+    #react-root .react-app-shell {
+      transition: grid-template-columns 260ms cubic-bezier(.2,.8,.2,1) !important;
+    }
+    #react-root .react-app-shell.sidebar-collapsed .sidebar-logo-image,
+    #react-root .react-app-shell.sidebar-collapsed .sidebar-logo-mark {
+      display: none !important;
+    }
+    #react-root .react-app-shell.sidebar-collapsed .sidebar-logo-text,
+    #react-root .react-app-shell.sidebar-collapsed .nav-label,
+    #react-root .react-app-shell.sidebar-collapsed .sidebar-profile-text,
+    #react-root .react-app-shell.sidebar-collapsed .sidebar-draft-badge {
+      opacity: 0 !important;
+      visibility: hidden !important;
+      width: 0 !important;
+      max-width: 0 !important;
+      flex: 0 0 0 !important;
+      overflow: hidden !important;
+      white-space: nowrap !important;
+      pointer-events: none !important;
+    }
+    #react-root .react-app-shell.sidebar-collapsed .sidebar-logo-row,
+    #react-root .react-app-shell.sidebar-collapsed .sidebar-profile {
+      display: flex !important;
+      justify-content: center !important;
+      align-items: center !important;
+      padding: 8px 0 !important;
+      min-height: 44px !important;
+    }
+    #react-root .react-app-shell.sidebar-collapsed .sidebar-menu button,
+    #react-root .react-app-shell.sidebar-collapsed .sidebar-logout-button {
+      display: flex !important;
+      justify-content: center !important;
+      align-items: center !important;
+      gap: 0 !important;
+      padding: 0 !important;
+      min-height: 48px !important;
+      width: 100% !important;
+    }
+    #react-root .react-app-shell.sidebar-collapsed .nav-icon,
+    #react-root .react-app-shell.sidebar-collapsed .sidebar-avatar {
+      flex: 0 0 34px !important;
+      width: 34px !important;
+      height: 34px !important;
+      margin: 0 auto !important;
+    }
+    #react-root .react-app-shell.sidebar-collapsed .sidebar-collapse-button {
+      position: static !important;
+      transform: none !important;
+      margin: 0 auto !important;
+      flex: 0 0 34px !important;
+    }
+    #react-root .react-app-shell:not(.sidebar-collapsed) .sidebar-logo-text,
+    #react-root .react-app-shell:not(.sidebar-collapsed) .nav-label,
+    #react-root .react-app-shell:not(.sidebar-collapsed) .sidebar-profile-text {
+      opacity: 1 !important;
+      visibility: visible !important;
+      width: auto !important;
+      max-width: 100% !important;
+      pointer-events: auto !important;
+    }
+    @media (min-width: 992px) and (max-width: 1199px) {
+      #react-root .react-app-shell:not(.sidebar-collapsed) {
+        grid-template-columns: 268px minmax(0, 1fr) !important;
+      }
+      #react-root .react-app-shell:not(.sidebar-collapsed) .react-shell-sidebar {
+        width: 236px !important;
+        padding: 16px 12px !important;
+      }
+      #react-root .react-app-shell.sidebar-collapsed {
+        grid-template-columns: 96px minmax(0, 1fr) !important;
+      }
+      #react-root .react-app-shell.sidebar-collapsed .react-shell-sidebar {
+        width: 72px !important;
+        padding: 16px 8px !important;
+      }
+      #react-root .react-app-shell:not(.sidebar-collapsed) .sidebar-logo-row {
+        display: grid !important;
+        grid-template-columns: 42px minmax(0, 1fr) 34px !important;
+        justify-content: stretch !important;
+        padding: 6px !important;
+      }
+      #react-root .react-app-shell:not(.sidebar-collapsed) .sidebar-menu button,
+      #react-root .react-app-shell:not(.sidebar-collapsed) .sidebar-logout-button,
+      #react-root .react-app-shell:not(.sidebar-collapsed) .sidebar-profile {
+        justify-content: flex-start !important;
+      }
+    }
+    @media (min-width: 768px) and (max-width: 991px) {
+      #react-root .react-app-shell:not(.sidebar-collapsed) {
+        grid-template-columns: 236px minmax(0, 1fr) !important;
+      }
+      #react-root .react-app-shell:not(.sidebar-collapsed) .react-shell-sidebar {
+        width: 208px !important;
+        padding: 14px 10px !important;
+      }
+      #react-root .react-app-shell.sidebar-collapsed {
+        grid-template-columns: 88px minmax(0, 1fr) !important;
+      }
+      #react-root .react-app-shell.sidebar-collapsed .react-shell-sidebar {
+        width: 72px !important;
+        padding: 14px 8px !important;
+      }
+      #react-root .react-app-shell:not(.sidebar-collapsed) .sidebar-logo-row {
+        display: grid !important;
+        grid-template-columns: 38px minmax(0, 1fr) 34px !important;
+        justify-content: stretch !important;
+        padding: 6px !important;
+      }
+      #react-root .react-app-shell:not(.sidebar-collapsed) .sidebar-menu button,
+      #react-root .react-app-shell:not(.sidebar-collapsed) .sidebar-logout-button,
+      #react-root .react-app-shell:not(.sidebar-collapsed) .sidebar-profile {
+        justify-content: flex-start !important;
+      }
+      #react-root .react-app-shell:not(.sidebar-collapsed) .nav-label,
+      #react-root .react-app-shell:not(.sidebar-collapsed) .sidebar-profile-text,
+      #react-root .react-app-shell:not(.sidebar-collapsed) .sidebar-logo-text {
+        display: flex !important;
+        min-width: 0 !important;
+      }
+    }
+
+    #react-root .payment-summary-section,
+    #react-root .dashboard-premium-payment-grid,
+    #react-root .dashboard-premium-payment-card,
+    #react-root .dashboard-payment-copy {
+      min-width: 0 !important;
+      max-width: 100% !important;
+    }
+    #react-root .dashboard-premium-payment-grid {
+      grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr)) !important;
+      align-items: stretch !important;
+    }
+    #react-root .dashboard-premium-payment-card {
+      grid-template-columns: minmax(48px, 64px) minmax(0, 1fr) !important;
+      min-height: auto !important;
+      height: auto !important;
+      align-items: center !important;
+      overflow: hidden !important;
+    }
+    #react-root .dashboard-payment-copy {
+      display: grid !important;
+      gap: 8px !important;
+      align-content: center !important;
+      overflow: visible !important;
+    }
+    #react-root .dashboard-payment-copy > strong,
+    #react-root .dashboard-payment-amount,
+    #react-root .dashboard-payment-meta,
+    #react-root .dashboard-stat-copy strong,
+    #react-root .module-stat-value,
+    #react-root .inventory-stat-value {
+      max-width: 100% !important;
+      min-width: 0 !important;
+      white-space: normal !important;
+      overflow-wrap: anywhere !important;
+      word-break: break-word !important;
+      text-wrap: balance;
+    }
+    #react-root .dashboard-payment-copy > strong {
+      font-size: clamp(13px, 1.2vw, 17px) !important;
+      line-height: 1.18 !important;
+    }
+    #react-root .dashboard-payment-amount {
+      display: block !important;
+      font-size: clamp(20px, 2.2vw, 31px) !important;
+      line-height: 1.08 !important;
+      letter-spacing: 0 !important;
+    }
+    #react-root .dashboard-payment-meta {
+      line-height: 1.25 !important;
+    }
+
+    #react-root :is(.react-dashboard, .react-billing, .react-records, .react-module, .react-inventory, .react-expenses, .react-settings, .react-audit, .react-drafts),
+    #react-root :is(.dashboard-premium-canvas, .dashboard-premium-section, .dashboard-panel, .module-panel, .inventory-panel, .records-panel, .expense-panel, .settings-card, .audit-panel) {
+      width: 100% !important;
+      max-width: 100% !important;
+      min-width: 0 !important;
+      box-sizing: border-box !important;
+    }
+    #react-root :is(.dashboard-title-row, .module-title-row, .records-title-row, .inventory-title-row, .expenses-hero, .dashboard-premium-payment-header, .dashboard-premium-section-header) {
+      min-width: 0 !important;
+      max-width: 100% !important;
+      overflow-wrap: anywhere !important;
+    }
+    #react-root :is(.module-form-grid, .module-filter-grid, .records-filter-grid, .records-search-row, .inventory-filter-grid, .inventory-form-grid, .billing-option-grid, .billing-service-row, .expense-form-grid, .expense-filter-grid) {
+      grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)) !important;
+      min-width: 0 !important;
+    }
+    #react-root :is(input, select, textarea, button) {
+      min-width: 0;
+    }
+    #react-root :is(.dashboard-premium-action-card, .dashboard-premium-stat-card, .dashboard-summary-card, .records-card, .inventory-stat-card, .module-stat-card, .expense-summary-card) :is(strong, span, small, p, b) {
+      max-width: 100%;
+      overflow-wrap: anywhere;
+      word-break: break-word;
+    }
+
+    @media (max-width: 1366px) {
+      #react-root .react-shell-main {
+        padding: 18px !important;
+      }
+      #react-root .dashboard-premium-canvas {
+        padding: 18px !important;
+      }
+    }
+
+    @media (max-width: 1024px) {
+      #react-root .dashboard-premium-payment-card {
+        grid-template-columns: minmax(42px, 56px) minmax(0, 1fr) !important;
+        gap: 14px !important;
+        padding: 18px !important;
+      }
+      #react-root .dashboard-payment-amount {
+        font-size: clamp(19px, 2.8vw, 27px) !important;
+      }
+    }
+
+    @media (max-width: 420px) {
+      #react-root .dashboard-premium-payment-card {
+        grid-template-columns: 1fr !important;
+        align-items: start !important;
+      }
+      #react-root .dashboard-premium-payment-card .payment-icon {
+        width: 48px !important;
+        height: 48px !important;
+      }
+    }
+
+    @media (max-width: 800px) { .react-shell-body { grid-template-columns: 1fr; } .react-shell-sidebar { flex-direction: column; } }
   `;
   document.head.appendChild(style);
+  perfMark("React shell styles injected", `duration=${Math.round(performance.now() - startedAt)}ms`);
 }
 
 function hideStartupSplash() {
@@ -4955,6 +5975,7 @@ function registerShutdownFade() {
 }
 
 function mountReactApp(options = {}) {
+  perfMark("mountReactApp entered");
   if (!shouldMountReact(window.location) && !options.force) return null;
 
   const legacyWrapper = document.getElementById("app-wrapper");
@@ -4967,11 +5988,23 @@ function mountReactApp(options = {}) {
 
   try {
     const root = createRoot(rootElement);
-    root.render(React.createElement(App, {
-      initialPath: routeFromLocation(window.location),
-      electronAPI: options.electronAPI || window.electronAPI
-    }));
+    perfMark("React root created");
+    root.render(React.createElement(React.Profiler, {
+      id: "SilhouetteApp",
+      onRender: (id, phase, actualDuration, baseDuration) => {
+        perfMark(`React profiler ${id} ${phase}`, `actual=${Math.round(actualDuration)}ms base=${Math.round(baseDuration)}ms`);
+      }
+    }, React.createElement(App, {
+        initialPath: routeFromLocation(window.location),
+        electronAPI: options.electronAPI || window.electronAPI
+      })));
+    perfMark("React root.render called");
+    requestAnimationFrame(() => {
+      perfMark("first visible UI rendered");
+    });
     hideStartupSplash();
+    console.info("[REACT] React mounted successfully");
+    perfMark("React mounted");
     return root;
   } catch (error) {
     console.error("[REACT] Failed to mount React shell; restoring legacy UI.", error);
@@ -5000,6 +6033,10 @@ window.SilhouetteReactFoundation = {
 };
 
 window.addEventListener("DOMContentLoaded", () => {
+  perfMark("renderer DOMContentLoaded");
+  if (shouldMountReact(window.location)) {
+    console.info("[REACT] Starting React application");
+  }
   preserveLegacyRollbackState();
   registerShutdownFade();
   mountReactApp();
