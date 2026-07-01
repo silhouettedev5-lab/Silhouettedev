@@ -42,12 +42,16 @@ class CloudSyncEngine {
   }
 
   getStatus(extra = {}) {
-    const storageStatus = this.storage && typeof this.storage.getSyncStatus === "function"
+    const useQueueOnly = Boolean(extra.queueOnly || extra.startup || extra.health === "disabled");
+    const storageStatus = this.storage && useQueueOnly && typeof this.storage.getSyncQueueStatus === "function"
+      ? this.storage.getSyncQueueStatus()
+      : this.storage && typeof this.storage.getSyncStatus === "function"
       ? this.storage.getSyncStatus()
       : {};
+    const { queueOnly, startup, ...publicExtra } = extra;
     return {
       ...storageStatus,
-      ...extra,
+      ...publicExtra,
       enabled: Boolean(this.config.enabled),
       configured: Boolean(this.config.supabaseUrl && this.config.apiKey),
       branchId: this.config.branchId || storageStatus.branchId || "BR001"
@@ -56,7 +60,7 @@ class CloudSyncEngine {
 
   requestSync(delayMs = 0) {
     if (!this.config.enabled) {
-      this.emitStatus({ health: "disabled", online: false });
+      this.emitStatus({ health: "disabled", online: false, queueOnly: true });
       return;
     }
     setTimeout(() => {
@@ -69,7 +73,7 @@ class CloudSyncEngine {
 
   async runOnce() {
     if (this.running) return this.getStatus({ running: true });
-    if (!this.config.enabled) return this.emitStatus({ health: "disabled", online: false });
+    if (!this.config.enabled) return this.emitStatus({ health: "disabled", online: false, queueOnly: true });
     if (!this.storage) throw new Error("Cloud sync storage adapter is unavailable.");
 
     this.running = true;

@@ -15,6 +15,7 @@ const {
 } = require("./settingsLogic");
 const { loadSettingsData, saveSettingsData } = require("./storageClient");
 const { AssemblyLoader } = require("../shared/CardComponents");
+const { ResponsiveTableContainer } = require("../shared/ResponsiveTableContainer");
 
 const h = React.createElement;
 
@@ -83,25 +84,37 @@ function UserForm({ users, onCreate }) {
 function ReactSettingsModule({ currentUser, electronAPI, initialData }) {
   const [data, setData] = React.useState(initialData || null);
   const [loading, setLoading] = React.useState(!initialData);
+  const [refreshing, setRefreshing] = React.useState(false);
   const [error, setError] = React.useState(null);
   const [passwordForm, setPasswordForm] = React.useState({ currentPassword: "", newPassword: "", confirmNewPassword: "" });
   const [message, setMessage] = React.useState("");
   const user = currentUser || { username: "", fullName: "React Shell User", role: "Staff" };
+  const hasLoadedRef = React.useRef(Boolean(initialData));
+  const loadRequestRef = React.useRef(0);
 
   async function load() {
     if (initialData) {
       setData(initialData);
       setLoading(false);
+      hasLoadedRef.current = true;
       return;
     }
-    setLoading(true);
+    const requestId = ++loadRequestRef.current;
+    if (hasLoadedRef.current) setRefreshing(true);
+    else setLoading(true);
     setError(null);
     try {
-      setData(await loadSettingsData(electronAPI));
+      const nextData = await loadSettingsData(electronAPI);
+      if (requestId !== loadRequestRef.current) return;
+      setData(nextData);
+      hasLoadedRef.current = true;
     } catch (err) {
-      setError(err.message || "Unable to load settings.");
+      if (requestId === loadRequestRef.current) setError(err.message || "Unable to load settings.");
     } finally {
-      setLoading(false);
+      if (requestId === loadRequestRef.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }
 
@@ -165,15 +178,19 @@ function ReactSettingsModule({ currentUser, electronAPI, initialData }) {
     setPasswordForm({ currentPassword: "", newPassword: "", confirmNewPassword: "" });
   }
 
-  if (loading) return h(AssemblyLoader, { className: "react-module", panels: 7 });
-  if (error) return h("section", { className: "react-placeholder-view" }, h("h2", null, "Settings"), h("p", null, error), h("button", { className: "react-secondary-button", onClick: () => setError(null) }, "Dismiss"));
+  if (loading && !data) return h(AssemblyLoader, { className: "react-module", panels: 7 });
+  if (error && !data) return h("section", { className: "react-placeholder-view" }, h("h2", null, "Settings"), h("p", null, error), h("button", { className: "react-secondary-button", onClick: () => setError(null) }, "Dismiss"));
 
   const admin = canManageSettings(user);
   const summary = calculateSettingsSummary(data.users, data.companyProfile);
   const visibleUsers = admin ? (data.users || []).filter((item) => item.username !== user.username) : [];
 
   return h("section", { className: "react-module" },
-    h("div", { className: "module-title-row" }, h("h2", null, "Settings"), h("button", { className: "react-secondary-button", onClick: load }, "Refresh")),
+    h("div", { className: "module-title-row" }, h("h2", null, "Settings"), h("div", { className: "module-actions" },
+      refreshing ? h("span", { className: "module-muted", role: "status" }, "Updating...") : null,
+      h("button", { className: "react-secondary-button", onClick: load, disabled: refreshing }, "Refresh")
+    )),
+    error ? h("div", { className: "module-error" }, error) : null,
     message ? h("div", { className: "module-success" }, message) : null,
     h("div", { className: "module-stat-grid" },
       h("div", { className: "module-stat-card" }, h("div", { className: "module-stat-label" }, "Users"), h("div", { className: "module-stat-value" }, String(summary.totalUsers))),
@@ -200,7 +217,7 @@ function ReactSettingsModule({ currentUser, electronAPI, initialData }) {
     admin ? h("section", { className: "module-panel" },
       h("h3", null, "Current Users"),
       visibleUsers.length === 0 ? h("div", { className: "module-empty" }, "No staff members added yet. Click \"+ Add New Staff\" to create one.") :
-        h("table", { className: "module-table" },
+        h(ResponsiveTableContainer, { label: "Current users table" }, h("table", { className: "module-table" },
           h("thead", null, h("tr", null, h("th", null, "Full Name"), h("th", null, "Username"), h("th", null, "Role"), h("th", null, "Actions"))),
           h("tbody", null, visibleUsers.map((item) => h("tr", { key: item.username },
             h("td", null, h("strong", null, item.fullName)),
@@ -208,7 +225,7 @@ function ReactSettingsModule({ currentUser, electronAPI, initialData }) {
             h("td", null, h("select", { value: item.role, onChange: (event) => updateStaffRole(item.username, event.target.value) }, VALID_ROLES.map((role) => h("option", { key: role, value: role }, role)))),
             h("td", null, h("button", { type: "button", className: "react-secondary-button danger", onClick: () => removeUser(item.username) }, "Delete"))
           )))
-        )
+        ))
     ) : null,
     h("section", { className: "module-panel" },
       h("h3", null, "About & Data Management"),

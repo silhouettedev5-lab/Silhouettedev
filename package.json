@@ -5,6 +5,7 @@
   "main": "main.js",
   "scripts": {
     "start": "node scripts/start-electron.js",
+    "predist": "npm run build:react",
     "dist": "electron-builder",
     "build:react": "esbuild src/renderer/index.jsx --bundle --outfile=dist/renderer/react-renderer.js --format=iife --global-name=SilhouetteReactRenderer --platform=browser --loader:.jsx=jsx",
     "sync:apply-schema": "node scripts/apply-supabase-schema.js",
@@ -33,6 +34,7 @@
       "main.js",
       "index.html",
       "preload.js",
+      "save-worker.js",
       "storage.js",
       "src/main/sync/**/*",
       "dist/renderer/**/*",

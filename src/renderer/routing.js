@@ -3,6 +3,7 @@
 const ROUTES = [
   { path: "/dashboard", label: "Dashboard", module: "dashboard" },
   { path: "/billing", label: "Billing", module: "billing" },
+  { path: "/clinical-services", label: "Clinical Services", module: "clinical-services" },
   { path: "/drafts", label: "Drafts", module: "drafts" },
   { path: "/records", label: "Records", module: "records" },
   { path: "/inventory", label: "Inventory", module: "inventory" },

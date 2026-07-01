@@ -8,16 +8,22 @@ const { renderToString } = require("react-dom/server");
 const {
   buildAnalyticsCsv,
   buildAnalyticsReportHtml,
+  buildHospitalReportCsv,
+  buildPRReportCsv,
+  buildReferralReportHtml,
   buildSummaryExport,
   calculateFilteredStats,
+  calculateHospitalReportRows,
   calculateOutstandingBalances,
   calculatePaymentAnalytics,
   calculateReferralAnalytics,
+  calculatePRReportRows,
   calculateRevenueAnalytics,
   calculateServiceAnalytics,
   calculateStaffAnalytics,
   calculateTrendAnalytics,
-  canViewAnalysis
+  canViewAnalysis,
+  filterOrdersByMonthYear
 } = require("../../src/renderer/analysis/analysisLogic");
 const { loadAnalysisData } = require("../../src/renderer/analysis/storageClient");
 const { ReactAnalysisModule } = require("../../src/renderer/analysis/ReactAnalysisModule");
@@ -27,7 +33,8 @@ const inventory = [
   { id: 2, name: "X-Ray", category: "X-RAY", price: 15000 }
 ];
 const prList = [
-  { id: 1, name: "Dr Ada", phone: "0801", hospital: "City Hospital" }
+  { id: 1, name: "Dr Ada", phone: "0801", hospital: "City Hospital" },
+  { id: 2, name: "Dr Ben", phone: "0802", hospital: "Central Hospital" }
 ];
 const orders = [
   {
@@ -127,6 +134,26 @@ test("service, referral, staff, and trend analytics preserve counts and revenue"
   assert.equal(trends.yearly.find((item) => item.year === "2026").revenue, 55000);
 });
 
+test("PR and hospital reporting rows support month/year filters and full saved records", () => {
+  const filters = { month: "05", year: "2026" };
+  const monthOrders = filterOrdersByMonthYear(orders, filters);
+  assert.equal(monthOrders.length, 2);
+
+  const prRows = calculatePRReportRows(orders, prList, filters, inventory);
+  assert.equal(prRows[0].name, "Direct");
+  assert.equal(prRows[0].revenue, 30000);
+  assert.equal(prRows.find((row) => row.name === "Dr Ada").commission, 2500);
+  assert.equal(prRows.find((row) => row.name === "Dr Ben").patients, 0);
+  assert.match(buildPRReportCsv(prRows), /Company Revenue/);
+
+  const hospitalRows = calculateHospitalReportRows(orders, prList, filters);
+  assert.equal(hospitalRows[0].hospital, "Unassigned");
+  assert.equal(hospitalRows[0].averageRevenue, 30000);
+  assert.equal(hospitalRows.find((row) => row.hospital === "Central Hospital").patients, 0);
+  assert.match(buildHospitalReportCsv(hospitalRows), /Average Revenue per Patient/);
+  assert.match(buildReferralReportHtml({ title: "Hospital Referral Report", type: "hospital", rows: hospitalRows, filters, companyProfile: { name: "Silhouette" } }), /Hospital Referral Report/);
+});
+
 test("export generation and empty-state handling are deterministic", () => {
   const data = { orders, prList, inventory, range: { start: "2026-05-01", end: "2026-05-27" }, companyProfile: { name: "Silhouette" } };
   assert.match(buildAnalyticsCsv(data), /Analytics Report/);
@@ -159,6 +186,8 @@ test("React Analysis module renders required sections", () => {
   assert.match(html, /Analytics &amp; Reports/);
   assert.match(html, /Payment Method Breakdown/);
   assert.match(html, /Service Analytics/);
-  assert.match(html, /Referral Analytics/);
+  assert.match(html, /Referral Reporting Center/);
+  assert.match(html, /PR Agent Reporting/);
+  assert.match(html, /Hospital Reporting/);
   assert.match(html, /Staff Analytics/);
 });

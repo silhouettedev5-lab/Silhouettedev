@@ -64,6 +64,7 @@ test("React route layer normalizes configured application routes", () => {
   assert.deepEqual(ROUTES.map((route) => route.path), [
     "/dashboard",
     "/billing",
+    "/clinical-services",
     "/drafts",
     "/records",
     "/inventory",
@@ -75,6 +76,7 @@ test("React route layer normalizes configured application routes", () => {
     "/legacy"
   ]);
   assert.equal(ROUTES.find((route) => route.path === "/dashboard").module, "dashboard");
+  assert.equal(ROUTES.find((route) => route.path === "/clinical-services").module, "clinical-services");
   assert.equal(ROUTES.find((route) => route.path === "/drafts").module, "drafts");
   assert.equal(ROUTES.find((route) => route.path === "/records").module, "records");
   assert.equal(ROUTES.find((route) => route.path === "/inventory").module, "inventory");
@@ -100,6 +102,7 @@ test("React renderer files and bundle are present", () => {
     "src/renderer/routing.js",
     "src/renderer/dashboard/ReactDashboardModule.js",
     "src/renderer/billing/ReactBillingModule.js",
+    "src/renderer/clinical-services/ReactClinicalServicesModule.js",
     "src/renderer/records/ReactRecordsModule.js",
     "src/renderer/inventory/ReactInventoryModule.js",
     "src/renderer/pr-management/ReactPRManagementModule.js",

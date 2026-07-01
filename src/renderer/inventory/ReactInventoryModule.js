@@ -18,6 +18,7 @@ const {
 } = require("./inventoryLogic");
 const { loadInventoryData, saveInventoryData } = require("./storageClient");
 const { AssemblyLoader } = require("../shared/CardComponents");
+const { ResponsiveTableContainer } = require("../shared/ResponsiveTableContainer");
 
 const h = React.createElement;
 
@@ -184,38 +185,40 @@ function CategoryManagementModal({ inventory, currentCategory, onSelectCategory,
         h("h3", null, "Category Management"),
         h("button", { type: "button", className: "react-secondary-button", onClick: onClose }, "Close")
       ),
-      h("p", { className: "inventory-muted" }, "Rename test categories across the application. This change will update all tests under the specified category."),
-      h("div", { className: "inventory-category-grid" },
-        h("table", { className: "inventory-table" },
-          h("thead", null, h("tr", null,
-            h("th", null, "Category Name"),
-            h("th", null, "Tests"),
-            h("th", null, "Actions")
+      h("div", { className: "inventory-category-modal-body" },
+        h("p", { className: "inventory-muted" }, "Rename test categories across the application. This change will update all tests under the specified category."),
+        h("div", { className: "inventory-category-grid" },
+          h(ResponsiveTableContainer, { label: "Inventory categories table" }, h("table", { className: "inventory-table" },
+            h("thead", null, h("tr", null,
+              h("th", null, "Category Name"),
+              h("th", null, "Tests"),
+              h("th", null, "Actions")
+            )),
+            h("tbody", null, categories.map((category) => h("tr", { key: category },
+              h("td", null, h("strong", null, category)),
+              h("td", null, String((inventory || []).filter((item) => item?.category === category).length)),
+              h("td", null, h("button", { type: "button", className: "react-secondary-button", onClick: () => onSelectCategory(category) }, "Edit"))
+            )))
           )),
-          h("tbody", null, categories.map((category) => h("tr", { key: category },
-            h("td", null, h("strong", null, category)),
-            h("td", null, String((inventory || []).filter((item) => item.category === category).length)),
-            h("td", null, h("button", { type: "button", className: "react-secondary-button", onClick: () => onSelectCategory(category) }, "Edit"))
-          )))
-        ),
-        selected ? h("section", { className: "inventory-category-editor" },
-          h("h4", null, "Edit Category"),
-          h("label", null, "Current Category Name",
-            h("input", { type: "text", value: selected, readOnly: true })
-          ),
-          h("label", null, "New Category Name *",
-            h("input", { type: "text", value: newName, onChange: (event) => setNewName(event.target.value) })
-          ),
-          h("p", { className: "inventory-muted" }, `Test Count: ${(inventory || []).filter((item) => item.category === selected).length}`),
-          error ? h("div", { className: "inventory-error" }, error) : null,
-          h("div", { className: "inventory-actions" },
-            h("button", { type: "button", className: "react-secondary-button", onClick: () => onSelectCategory("") }, "Cancel"),
-            h("button", { type: "button", className: "react-primary-button", onClick: () => {
-              const result = onRename(selected, newName);
-              if (result && result.ok === false) setError((result.errors || ["Unable to rename category."]).join(" "));
-            } }, "Save Changes")
-          )
-        ) : null
+          selected ? h("section", { className: "inventory-category-editor" },
+            h("h4", null, "Edit Category"),
+            h("label", null, "Current Category Name",
+              h("input", { type: "text", value: selected, readOnly: true })
+            ),
+            h("label", null, "New Category Name *",
+              h("input", { type: "text", value: newName, onChange: (event) => setNewName(event.target.value) })
+            ),
+            h("p", { className: "inventory-muted" }, `Test Count: ${(inventory || []).filter((item) => item?.category === selected).length}`),
+            error ? h("div", { className: "inventory-error" }, error) : null,
+            h("div", { className: "inventory-actions" },
+              h("button", { type: "button", className: "react-secondary-button", onClick: () => onSelectCategory("") }, "Cancel"),
+              h("button", { type: "button", className: "react-primary-button", onClick: () => {
+                const result = onRename(selected, newName);
+                if (result && result.ok === false) setError((result.errors || ["Unable to rename category."]).join(" "));
+              } }, "Save Changes")
+            )
+          ) : null
+        )
       )
     )
   ));
@@ -227,7 +230,7 @@ function InventoryTable({ inventory, canEdit, onEdit, onDelete }) {
   if (categories.length === 0) {
     return h("div", { className: "inventory-empty" }, "No inventory items found.");
   }
-  return h("div", { className: "inventory-table-wrapper" },
+  return h(ResponsiveTableContainer, { className: "inventory-table-wrapper", label: "Inventory and test pricing table" },
     h("table", { className: "inventory-table" },
       h("thead", null, h("tr", null,
         h("th", null, "Test Name"),
@@ -255,9 +258,18 @@ function InventoryTable({ inventory, canEdit, onEdit, onDelete }) {
   );
 }
 
+function inventoryDataCountSummary(data = {}) {
+  return [
+    `inventory=${Array.isArray(data.inventory) ? data.inventory.length : 0}`,
+    `orders=${Array.isArray(data.orders) ? data.orders.length : 0}`,
+    `auditLog=${Array.isArray(data.auditLog) ? data.auditLog.length : 0}`
+  ].join(" ");
+}
+
 function ReactInventoryModule({ currentUser, electronAPI, initialData, appDate = new Date() }) {
   const [data, setData] = React.useState(initialData || null);
   const [loading, setLoading] = React.useState(!initialData);
+  const [refreshing, setRefreshing] = React.useState(false);
   const [error, setError] = React.useState(null);
   const [filters, setFilters] = React.useState({ searchQuery: "", category: "all", sortBy: "legacy", view: "all" });
   const [showAddForm, setShowAddForm] = React.useState(false);
@@ -266,6 +278,8 @@ function ReactInventoryModule({ currentUser, electronAPI, initialData, appDate =
   const [editingCategory, setEditingCategory] = React.useState("");
   const [reportDate, setReportDate] = React.useState(() => new Date().toISOString().slice(0, 10));
   const [exportPreview, setExportPreview] = React.useState(null);
+  const hasLoadedRef = React.useRef(Boolean(initialData));
+  const loadRequestRef = React.useRef(0);
 
   const user = currentUser || { fullName: "React Shell User", role: "Staff" };
 
@@ -273,22 +287,37 @@ function ReactInventoryModule({ currentUser, electronAPI, initialData, appDate =
     if (initialData) {
       setData(initialData);
       setLoading(false);
+      hasLoadedRef.current = true;
       return;
     }
-    setLoading(true);
+    const requestId = ++loadRequestRef.current;
+    if (hasLoadedRef.current) setRefreshing(true);
+    else setLoading(true);
     setError(null);
     try {
-      setData(await loadInventoryData(electronAPI));
+      const nextData = await loadInventoryData(electronAPI);
+      if (requestId !== loadRequestRef.current) return;
+      console.info(`[LOADER] Inventory React state update requested ${inventoryDataCountSummary(nextData)}`);
+      setData(nextData);
+      hasLoadedRef.current = true;
     } catch (err) {
-      setError(err.message || "Unable to load inventory.");
+      if (requestId === loadRequestRef.current) setError(err.message || "Unable to load inventory.");
     } finally {
-      setLoading(false);
+      if (requestId === loadRequestRef.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }
 
   React.useEffect(() => {
     load();
   }, []);
+
+  React.useEffect(() => {
+    if (!data) return;
+    console.info(`[LOADER] Inventory React state received ${inventoryDataCountSummary(data)}`);
+  }, [data]);
 
   async function persist(nextData) {
     setData(nextData);
@@ -348,8 +377,8 @@ function ReactInventoryModule({ currentUser, electronAPI, initialData, appDate =
     return result;
   }
 
-  if (loading) return h(AssemblyLoader, { className: "react-inventory", panels: 7 });
-  if (error) return h("section", { className: "react-placeholder-view" },
+  if (loading && !data) return h(AssemblyLoader, { className: "react-inventory", panels: 7 });
+  if (error && !data) return h("section", { className: "react-placeholder-view" },
     h("h2", null, "Inventory & Test Pricing"),
     h("p", null, error),
     h("button", { type: "button", className: "react-secondary-button", onClick: () => setError(null) }, "Dismiss")
@@ -357,6 +386,7 @@ function ReactInventoryModule({ currentUser, electronAPI, initialData, appDate =
 
   const editable = canEditInventory(user);
   const filteredInventory = filterInventory(data.inventory, filters);
+  console.info(`[LOADER] Inventory post-load filter sourceRows=${Array.isArray(data.inventory) ? data.inventory.length : 0} displayedRows=${filteredInventory.length} filters=${JSON.stringify(filters)}`);
   const categories = getInventoryCategories(data.inventory);
   const stats = calculateInventoryStats(data.inventory, data.orders, appDate);
 
@@ -376,13 +406,15 @@ function ReactInventoryModule({ currentUser, electronAPI, initialData, appDate =
         h("button", { type: "button", className: "react-secondary-button", onClick: () => downloadTextFile(`inventory_${reportDate}.csv`, buildInventoryCsv(filteredInventory.length ? filteredInventory : data.inventory)) }, "Download"),
         h("button", { type: "button", className: "react-secondary-button", onClick: () => openInventoryPreview("html") }, "Export"),
         h("button", { type: "button", className: "react-secondary-button", onClick: () => downloadTextFile(`inventory_excel_${reportDate}.csv`, buildInventoryCsv(filteredInventory.length ? filteredInventory : data.inventory), "application/vnd.ms-excel") }, "Excel"),
+        refreshing ? h("span", { className: "module-muted", role: "status" }, "Updating...") : null,
         editable ? h(React.Fragment, null,
         h("button", { type: "button", className: "react-secondary-button", onClick: () => setShowCategories(true) }, "Edit Category"),
         h("button", { type: "button", className: "react-primary-button", onClick: () => setShowAddForm((shown) => !shown) }, showAddForm ? "Cancel" : "+ Add New Test"),
-        h("button", { type: "button", className: "react-secondary-button", onClick: load }, "Refresh")
-        ) : h("button", { type: "button", className: "react-secondary-button", onClick: load }, "Refresh")
+        h("button", { type: "button", className: "react-secondary-button", onClick: load, disabled: refreshing }, "Refresh")
+        ) : h("button", { type: "button", className: "react-secondary-button", onClick: load, disabled: refreshing }, "Refresh")
       )
     ),
+    error ? h("div", { className: "module-error" }, error) : null,
     h("div", { className: "inventory-stat-grid" },
       h(StatCard, { label: "Total Tests Available", value: String(stats.totalTests), subtext: "Different test services offered" }),
       h(StatCard, { label: "Most Done Tests", value: stats.mostDoneToday.name, subtext: `Today: ${stats.mostDoneToday.count} order${stats.mostDoneToday.count === 1 ? "" : "s"} | This Year: ${stats.mostDoneYearly.name} (${stats.mostDoneYearly.count})` }),

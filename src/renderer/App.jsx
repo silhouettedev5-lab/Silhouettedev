@@ -1,8 +1,9 @@
-﻿"use strict";
+"use strict";
 
 const React = require("react");
 const { appendAuditLog, createUser, VALID_ROLES } = require("./settings/settingsLogic");
 const { buildReceiptHTML } = require("./billing/receiptTemplate");
+const { buildRecordView, formatCurrency } = require("./records/recordsLogic");
 const { ROUTES, DEFAULT_ROUTE, normalizeRoutePath, routeFromLocation } = require("./routing");
 
 const h = React.createElement;
@@ -46,6 +47,7 @@ const routeModuleCache = {};
 const routeModuleLoaders = {
   dashboard: () => require("./dashboard/ReactDashboardModule").ReactDashboardModule,
   billing: () => require("./billing/ReactBillingModule").BillingModule,
+  "clinical-services": () => require("./clinical-services/ReactClinicalServicesModule").ReactClinicalServicesModule,
   drafts: () => require("./drafts/ReactDraftsModule").ReactDraftsModule,
   records: () => require("./records/ReactRecordsModule").ReactRecordsModule,
   inventory: () => require("./inventory/ReactInventoryModule").ReactInventoryModule,
@@ -385,6 +387,7 @@ function LegacyFallbackView() {
 const NAV_ICONS = Object.freeze({
   "/dashboard": "\u{1F3E0}",
   "/billing": "\u{1F9FE}",
+  "/clinical-services": "\u{1FA7A}",
   "/drafts": "\u{1F4DD}",
   "/records": "\u{1F4CB}",
   "/inventory": "\u{1F9EA}",
@@ -404,19 +407,144 @@ function findHeaderPatientMatches(orders = [], query = "", limit = 10) {
     .slice(0, limit);
 }
 
+function normalizeSearchText(value) {
+  return String(value || "").toLowerCase().replace(/\s+/g, " ").trim();
+}
+
+function flattenAliases(value) {
+  if (Array.isArray(value)) return value;
+  if (typeof value === "string") return value.split(/[,|;]/);
+  return [];
+}
+
+function calculatorSearchFields(item = {}) {
+  return [
+    item.name,
+    item.category,
+    item.alias,
+    item.code,
+    item.shortName,
+    item.description,
+    ...flattenAliases(item.aliases),
+    ...flattenAliases(item.keywords)
+  ].filter(Boolean);
+}
+
+function scoreCalculatorMatch(item, query) {
+  const normalizedQuery = normalizeSearchText(query);
+  if (!normalizedQuery) return -1;
+  const fields = calculatorSearchFields(item).map(normalizeSearchText);
+  const name = normalizeSearchText(item && item.name);
+  const category = normalizeSearchText(item && item.category);
+  if (name === normalizedQuery) return 0;
+  if (name.startsWith(normalizedQuery)) return 1;
+  if (fields.some((field) => field === normalizedQuery)) return 2;
+  if (fields.some((field) => field.startsWith(normalizedQuery))) return 3;
+  if (name.includes(normalizedQuery)) return 4;
+  if (category.includes(normalizedQuery)) return 5;
+  if (fields.some((field) => field.includes(normalizedQuery))) return 6;
+  const words = normalizedQuery.split(" ").filter(Boolean);
+  if (words.length > 1 && words.every((word) => fields.some((field) => field.includes(word)))) return 7;
+  return -1;
+}
+
+function findCalculatorTestMatches(inventory = [], query = "", limit = 24) {
+  const normalizedQuery = normalizeSearchText(query);
+  if (!normalizedQuery) return [];
+  return (Array.isArray(inventory) ? inventory : [])
+    .map((item, index) => ({ item, index, score: scoreCalculatorMatch(item, normalizedQuery) }))
+    .filter((entry) => entry.score >= 0 && entry.item && entry.item.name)
+    .sort((a, b) => a.score - b.score || String(a.item.category || "").localeCompare(String(b.item.category || "")) || String(a.item.name || "").localeCompare(String(b.item.name || "")) || a.index - b.index)
+    .slice(0, limit)
+    .map((entry) => entry.item);
+}
+
+function groupCalculatorMatches(matches = []) {
+  const groups = [];
+  const byCategory = new Map();
+  (matches || []).forEach((item) => {
+    const category = String(item && item.category ? item.category : "General").trim() || "General";
+    const key = category.toUpperCase();
+    if (!byCategory.has(key)) {
+      const group = { category: key, items: [] };
+      byCategory.set(key, group);
+      groups.push(group);
+    }
+    byCategory.get(key).items.push(item);
+  });
+  return groups;
+}
+
+function useDebouncedValue(value, delay = 250) {
+  const [debounced, setDebounced] = React.useState(value);
+  React.useEffect(() => {
+    const timer = setTimeout(() => setDebounced(value), delay);
+    return () => clearTimeout(timer);
+  }, [value, delay]);
+  return debounced;
+}
+
+function PatientRecordDetailModal({ order, onClose, onReceipt, nested = false }) {
+  if (!order) return null;
+  const view = buildRecordView(order);
+  const phone = order.contact || order.phone || "N/A";
+  return h("div", { className: `modal-overlay${nested ? " shell-nested-modal" : ""}`, onClick: onClose },
+    h("div", { className: "modal-content patient-modal records-detail-card", onClick: (event) => event.stopPropagation() },
+      h("div", { className: "dashboard-modal-header records-modal-header" },
+        h("h3", null, view.patientName || "Patient Details"),
+        h("button", { type: "button", className: "react-secondary-button", onClick: onClose }, "Close")
+      ),
+      h("div", { className: "records-detail-grid" },
+        h("div", null, h("strong", null, "Patient: "), view.patientName),
+        h("div", null, h("strong", null, "PID: "), view.pid),
+        h("div", null, h("strong", null, "Phone: "), phone),
+        h("div", null, h("strong", null, "Date & Time: "), `${view.date} at ${view.time}`),
+        h("div", null, h("strong", null, "Referred By: "), view.referredBy),
+        h("div", null, h("strong", null, "Hospital: "), view.hospital),
+        h("div", null, h("strong", null, "Processed By: "), view.staffName),
+        h("div", null, h("strong", null, "Payment Status: "), view.paymentStatus),
+        h("div", null, h("strong", null, "Transaction Status: "), view.status)
+      ),
+      h("section", null,
+        h("h4", null, "Services"),
+        h("div", { className: "records-service-list patient-service-list" },
+          view.services.length ? view.services.map((service, index) => h("div", { key: `${service.name}-${index}` },
+            h("span", null, `${service.name}${service.category ? ` (${service.category})` : ""}`),
+            h("strong", null, formatCurrency(service.price || 0))
+          )) : h("p", null, "No services recorded.")
+        )
+      ),
+      h("section", { className: "records-payment-box" },
+        h("h4", null, "Payment Summary"),
+        h("div", null, h("span", null, "Total Bill:"), h("strong", null, formatCurrency(view.total))),
+        h("div", null, h("span", null, "Discount:"), h("strong", null, formatCurrency(view.discount))),
+        h("div", null, h("span", null, "Payment Method:"), h("strong", null, view.paymentMethod)),
+        h("div", null, h("span", null, "Amount Paid:"), h("strong", null, formatCurrency(view.amountPaid))),
+        h("div", null, h("span", null, "Balance:"), h("strong", null, formatCurrency(view.balance)))
+      ),
+      h("div", { className: "modal-footer-actions" },
+        h("button", { type: "button", className: "react-secondary-button", onClick: () => onReceipt(order) }, "View Receipt"),
+        h("button", { type: "button", className: "react-primary-button", onClick: () => onReceipt(order) }, "Print Receipt")
+      )
+    )
+  );
+}
+
 function ShellUtilityPanel({ type, appData, onClose, onNavigate }) {
   const [query, setQuery] = React.useState("");
   const [selectedTests, setSelectedTests] = React.useState([]);
   const [selectedOrder, setSelectedOrder] = React.useState(null);
   const [receiptOrder, setReceiptOrder] = React.useState(null);
   const [calendarDate, setCalendarDate] = React.useState(() => new Date().toISOString().slice(0, 10));
+  const [calculatorOpen, setCalculatorOpen] = React.useState(false);
+  const [activeCalculatorIndex, setActiveCalculatorIndex] = React.useState(0);
   const inventory = appData && Array.isArray(appData.inventory) ? appData.inventory : [];
   const orders = appData && Array.isArray(appData.orders) ? appData.orders : [];
   const companyProfile = appData && appData.companyProfile ? appData.companyProfile : {};
   const normalized = query.trim().toLowerCase();
-  const testMatches = normalized
-    ? inventory.filter((item) => `${item?.name || ""} ${item?.category || ""}`.toLowerCase().includes(normalized)).slice(0, 8)
-    : [];
+  const debouncedCalculatorQuery = useDebouncedValue(type === "calculator" ? query : "", 250);
+  const testMatches = React.useMemo(() => findCalculatorTestMatches(inventory, debouncedCalculatorQuery, 24), [inventory, debouncedCalculatorQuery]);
+  const testMatchGroups = React.useMemo(() => groupCalculatorMatches(testMatches), [testMatches]);
   const patientMatches = normalized
     ? orders.filter((order) => [
       order?.patientName,
@@ -428,8 +556,6 @@ function ShellUtilityPanel({ type, appData, onClose, onNavigate }) {
     ].some((value) => String(value || "").toLowerCase().includes(normalized))).slice(0, 10)
     : [];
   const total = selectedTests.reduce((sum, item) => sum + Number(item.overridePrice != null ? item.overridePrice : item.price || 0), 0);
-  const selectedOrderServices = Array.isArray(selectedOrder?.services) ? selectedOrder.services : [];
-
   React.useEffect(() => {
     if (selectedOrder && !orders.some((order) => String(order?.id) === String(selectedOrder?.id))) {
       setSelectedOrder(null);
@@ -443,12 +569,42 @@ function ShellUtilityPanel({ type, appData, onClose, onNavigate }) {
     setSelectedTests((current) => [...current, { ...item, originalPrice: item.price, overridePrice: null }]);
   }
 
+  function selectCalculatorTest(item) {
+    addCalculatorTest(item);
+    setCalculatorOpen(true);
+  }
+
   function updateCalculatorOverride(index, value) {
     const parsed = Number(value);
     setSelectedTests((current) => current.map((item, itemIndex) => itemIndex === index
       ? { ...item, overridePrice: value === "" || Number.isNaN(parsed) ? null : Math.max(0, parsed) }
       : item));
   }
+
+  function handleCalculatorKeyDown(event) {
+    if (!query.trim()) return;
+    if (event.key === "Escape") {
+      setCalculatorOpen(false);
+      return;
+    }
+    if (!testMatches.length) return;
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      setCalculatorOpen(true);
+      setActiveCalculatorIndex((index) => Math.min(index + 1, testMatches.length - 1));
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      setCalculatorOpen(true);
+      setActiveCalculatorIndex((index) => Math.max(index - 1, 0));
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      selectCalculatorTest(testMatches[activeCalculatorIndex] || testMatches[0]);
+    }
+  }
+
+  React.useEffect(() => {
+    setActiveCalculatorIndex(0);
+  }, [debouncedCalculatorQuery, testMatches.length]);
 
   if (!type) return null;
 
@@ -477,46 +633,121 @@ function ShellUtilityPanel({ type, appData, onClose, onNavigate }) {
         )
       ) : null,
       type === "calculator" ? h("div", { className: "calculator-panel-layout" },
-        h("div", { className: "calculator-search-card" },
-          h("input", { className: "shell-panel-input", value: query, onChange: (event) => setQuery(event.target.value), placeholder: "Search test name or category" }),
-          h("div", { className: "shell-suggestion-list calculator-suggestion-list" },
-            testMatches.map((item) => h("button", {
-              key: item?.id || item?.name,
-              type: "button",
-              onClick: () => addCalculatorTest(item)
-            }, h("span", null, item?.name || "Unnamed test"), h("strong", null, Number(item?.price || 0).toLocaleString())))
+        !Array.isArray(inventory) || inventory.length === 0 ? 
+          h("div", { style: { padding: "20px", color: "#666" } },
+            h("p", null, "Loading test inventory..."),
+            h("small", null, "Tests will appear once the inventory loads.")
           )
-        ),
-        h("aside", { className: "calculator-selected-card" },
-          h("div", { className: "calculator-selected-head" },
-            h("div", null, h("strong", null, "Selected Tests"), h("span", null, `${selectedTests.length} item${selectedTests.length === 1 ? "" : "s"}`)),
-            h("button", { type: "button", onClick: () => setSelectedTests([]), disabled: selectedTests.length === 0 }, "Clear")
+        : h(React.Fragment, null,
+          h("div", { className: "calculator-search-card" },
+            h("input", {
+              className: "shell-panel-input",
+              type: "text",
+              value: query,
+              onChange: (event) => {
+                setQuery(event.target.value);
+                setCalculatorOpen(Boolean(event.target.value.trim()));
+              },
+              onFocus: () => setCalculatorOpen(Boolean(query.trim())),
+              onBlur: () => setTimeout(() => setCalculatorOpen(false), 150),
+              onKeyDown: handleCalculatorKeyDown,
+              placeholder: "Search for tests by name or category...",
+              autoComplete: "off",
+              role: "combobox",
+              "aria-expanded": calculatorOpen && query.trim() ? "true" : "false",
+              "aria-controls": "calculator-results"
+            }),
+            calculatorOpen && query.trim() && testMatches.length > 0 ? 
+              h("div", { 
+                id: "calculator-results", 
+                className: "shell-suggestion-list calculator-suggestion-list grouped", 
+                role: "listbox" 
+              },
+                testMatchGroups.map((group) => 
+                  h("div", { key: group.category, className: "calculator-suggestion-group" },
+                    h("div", { className: "calculator-suggestion-heading" }, group.category),
+                    group.items.map((item, idx) => 
+                      h("button", {
+                        key: `${item.id || item.name}-${idx}`,
+                        type: "button",
+                        role: "option",
+                        className: `${idx === activeCalculatorIndex ? "active" : ""}`,
+                        onMouseEnter: () => setActiveCalculatorIndex(idx),
+                        onMouseDown: (e) => {
+                          e.preventDefault();
+                          addCalculatorTest(item);
+                          setQuery("");
+                          setCalculatorOpen(false);
+                        }
+                      },
+                        h("span", null,
+                          h("strong", null, item.name || "Unnamed"),
+                          h("small", null, item.category || "General")
+                        ),
+                        h("b", null, `${Number(item.price || 0).toLocaleString()}`)
+                      )
+                    )
+                  )
+                )
+              )
+            : null,
+            calculatorOpen && query.trim() && testMatches.length === 0 ? 
+              h("div", { className: "calculator-suggestion-empty" }, 
+                `No tests found for "${query.trim()}"` 
+              ) 
+            : null
           ),
-          h("div", { className: "shell-selected-tests calculator-selected-tests" },
-            selectedTests.length === 0 ? h("p", null, "Select tests to calculate total.") : selectedTests.map((item, index) => {
-              const effectivePrice = item.overridePrice != null ? item.overridePrice : item.price;
-              return h("div", { key: `${item.name}-${index}`, className: "calculator-selected-row" },
-                h("div", { className: "calculator-selected-copy" },
-                  h("span", null, item.name),
-                  h("small", null, `Standard: ${Number(item.originalPrice != null ? item.originalPrice : item.price || 0).toLocaleString()}`)
-                ),
-                h("label", { className: "calculator-vip-field" },
-                  h("span", null, "VIP Price"),
-                  h("input", {
-                    type: "number",
-                    min: "0",
-                    step: "0.01",
-                    value: item.overridePrice != null ? item.overridePrice : "",
-                    placeholder: String(item.price || 0),
-                    onChange: (event) => updateCalculatorOverride(index, event.target.value)
-                  })
-                ),
-                h("strong", null, Number(effectivePrice || 0).toLocaleString()),
-                h("button", { type: "button", onClick: () => setSelectedTests((current) => current.filter((_, itemIndex) => itemIndex !== index)) }, "Remove")
-              );
-            })
-          ),
-          h("div", { className: "shell-total-row calculator-total-row" }, h("span", null, "Total"), h("strong", null, total.toLocaleString()))
+          h("aside", { className: "calculator-selected-card" },
+            h("div", { className: "calculator-selected-head" },
+              h("span", null, 
+                h("strong", null, "Selected Tests"),
+                h("span", null, ` (${selectedTests.length})`)
+              ),
+              h("button", { 
+                type: "button", 
+                onClick: () => setSelectedTests([]),
+                disabled: selectedTests.length === 0 
+              }, "Clear All")
+            ),
+            h("div", { className: "shell-selected-tests calculator-selected-tests" },
+              selectedTests.length === 0 ?
+                h("p", null, "No tests selected. Search and click to add.")
+              : selectedTests.map((test, idx) => {
+                  const displayPrice = test.overridePrice != null ? test.overridePrice : test.price;
+                  return h("div", { key: `${test.name}-${idx}`, className: "calculator-selected-row" },
+                    h("div", { className: "calculator-selected-copy" },
+                      h("span", null, test.name),
+                      h("small", null, `Standard: ${Number(test.price || 0).toLocaleString()}`)
+                    ),
+                    h("label", null,
+                      h("span", null, "Price"),
+                      h("input", {
+                        type: "number",
+                        min: "0",
+                        step: "1",
+                        value: test.overridePrice != null ? test.overridePrice : "",
+                        placeholder: String(test.price || 0),
+                        onChange: (e) => {
+                          const val = e.target.value === "" ? null : Math.max(0, parseInt(e.target.value) || 0);
+                          setSelectedTests((curr) => 
+                            curr.map((t, i) => i === idx ? { ...t, overridePrice: val } : t)
+                          );
+                        }
+                      })
+                    ),
+                    h("strong", null, Number(displayPrice || 0).toLocaleString()),
+                    h("button", { 
+                      type: "button", 
+                      onClick: () => setSelectedTests((curr) => curr.filter((_, i) => i !== idx))
+                    }, "Remove")
+                  );
+                })
+            ),
+            h("div", { className: "shell-total-row calculator-total-row" },
+              h("span", null, "Total"),
+              h("strong", null, total.toLocaleString())
+            )
+          )
         )
       ) : null,
       type === "search" ? h(React.Fragment, null,
@@ -534,33 +765,7 @@ function ShellUtilityPanel({ type, appData, onClose, onNavigate }) {
           ))
         )
       ) : null,
-      selectedOrder ? h("div", { className: "modal-overlay shell-nested-modal", onClick: () => setSelectedOrder(null) },
-        h("div", { className: "modal-content patient-modal", onClick: (event) => event.stopPropagation() },
-          h("div", { className: "dashboard-modal-header" },
-            h("h3", null, selectedOrder?.patientName || "Patient Details"),
-            h("button", { type: "button", className: "react-secondary-button", onClick: () => setSelectedOrder(null) }, "Close")
-          ),
-          h("div", { className: "patient-detail-grid" },
-            h("div", null, h("span", null, "PID"), h("strong", null, selectedOrder?.pid || "-")),
-            h("div", null, h("span", null, "Phone"), h("strong", null, selectedOrder?.contact || selectedOrder?.phone || "-")),
-            h("div", null, h("span", null, "Date"), h("strong", null, selectedOrder?.date || "-")),
-            h("div", null, h("span", null, "Status"), h("strong", null, selectedOrder?.status || "-")),
-            h("div", null, h("span", null, "Payment"), h("strong", null, selectedOrder?.paymentMethod || "-")),
-            h("div", null, h("span", null, "Total"), h("strong", null, Number(selectedOrder?.total || 0).toLocaleString()))
-          ),
-          h("h4", null, "Services"),
-          h("div", { className: "patient-service-list" },
-            selectedOrderServices.length === 0 ? h("p", null, "No services recorded.") : selectedOrderServices.map((service, index) => h("div", { key: index },
-              h("span", null, service?.name || service?.serviceName || String(service || "")),
-              h("strong", null, Number(service?.price || service?.amount || 0).toLocaleString())
-            ))
-          ),
-          h("div", { className: "modal-footer-actions" },
-            h("button", { type: "button", className: "react-secondary-button", onClick: () => setReceiptOrder(selectedOrder) }, "View Receipt"),
-            h("button", { type: "button", className: "react-primary-button", onClick: () => setReceiptOrder(selectedOrder) }, "Print Receipt")
-          )
-        )
-      ) : null,
+      h(PatientRecordDetailModal, { order: selectedOrder, nested: true, onClose: () => setSelectedOrder(null), onReceipt: setReceiptOrder }),
       receiptOrder ? h("div", { className: "modal-overlay shell-nested-modal", onClick: () => setReceiptOrder(null) },
         h("div", { className: "modal-content receipt-modal", onClick: (event) => event.stopPropagation() },
           h("div", { className: "dashboard-modal-header" },
@@ -699,7 +904,6 @@ function AppShell({ currentPath, currentUser, appData, onNavigate, onLogout, chi
   const companyProfile = appData && appData.companyProfile ? appData.companyProfile : {};
   const companyLogo = companyProfile.logo || "";
   const companyName = companyProfile.name || "Silhouette";
-  const headerPatientServices = Array.isArray(headerPatient?.services) ? headerPatient.services : [];
   React.useEffect(() => {
     const query = headerSearch.trim();
     if (!query) {
@@ -878,6 +1082,7 @@ function AppShell({ currentPath, currentUser, appData, onNavigate, onLogout, chi
           ) : null
         ),
         h("div", { className: "react-shell-actions" },
+          h("button", { className: "shell-action-button clinical-services-button", type: "button", onClick: () => onNavigate("/clinical-services"), "aria-label": "Clinical Services", title: "Clinical Services" }, "\u{1FA7A}"),
           h("div", { className: "shell-date-time" },
             h("button", { className: "date-calendar-button", type: "button", onClick: () => setPanel("calendar"), "aria-label": "Open calendar filter" }, "\u{1F4C5}"),
             h(HeaderClock)
@@ -886,33 +1091,7 @@ function AppShell({ currentPath, currentUser, appData, onNavigate, onLogout, chi
       ),
       h("main", { className: "react-shell-main" }, children)
     ),
-    headerPatient ? h("div", { className: "modal-overlay", onClick: () => setHeaderPatient(null) },
-      h("div", { className: "modal-content patient-modal", onClick: (event) => event.stopPropagation() },
-        h("div", { className: "dashboard-modal-header" },
-          h("h3", null, headerPatient?.patientName || "Patient Details"),
-          h("button", { type: "button", className: "react-secondary-button", onClick: () => setHeaderPatient(null) }, "Close")
-        ),
-        h("div", { className: "patient-detail-grid" },
-          h("div", null, h("span", null, "PID"), h("strong", null, headerPatient?.pid || "-")),
-          h("div", null, h("span", null, "Phone"), h("strong", null, headerPatient?.contact || headerPatient?.phone || "-")),
-          h("div", null, h("span", null, "Date"), h("strong", null, headerPatient?.date || "-")),
-          h("div", null, h("span", null, "Status"), h("strong", null, headerPatient?.status || "-")),
-          h("div", null, h("span", null, "Payment"), h("strong", null, headerPatient?.paymentMethod || "-")),
-          h("div", null, h("span", null, "Total"), h("strong", null, Number(headerPatient?.total || 0).toLocaleString()))
-        ),
-        h("h4", null, "Services"),
-        h("div", { className: "patient-service-list" },
-          headerPatientServices.length === 0 ? h("p", null, "No services recorded.") : headerPatientServices.map((service, index) => h("div", { key: index },
-            h("span", null, service?.name || service?.serviceName || String(service || "")),
-            h("strong", null, Number(service?.price || service?.amount || 0).toLocaleString())
-          ))
-        ),
-        h("div", { className: "modal-footer-actions" },
-          h("button", { type: "button", className: "react-secondary-button", onClick: () => setHeaderReceipt(headerPatient) }, "View Receipt"),
-          h("button", { type: "button", className: "react-primary-button", onClick: () => setHeaderReceipt(headerPatient) }, "Print Receipt")
-        )
-      )
-    ) : null,
+    h(PatientRecordDetailModal, { order: headerPatient, onClose: () => setHeaderPatient(null), onReceipt: setHeaderReceipt }),
     headerReceipt ? h("div", { className: "modal-overlay", onClick: () => setHeaderReceipt(null) },
       h("div", { className: "modal-content receipt-modal", onClick: (event) => event.stopPropagation() },
         h("div", { className: "dashboard-modal-header" },
@@ -934,7 +1113,7 @@ function AppShell({ currentPath, currentUser, appData, onNavigate, onLogout, chi
   );
 }
 
-function App({ initialPath, electronAPI, initialUser, initialData }) {
+function App({ initialPath, electronAPI, initialUser, initialData, startupDataPromise }) {
   if (typeof window !== "undefined") {
     window.__silhouetteRenderCounts = window.__silhouetteRenderCounts || {};
     window.__silhouetteRenderCounts.App = (window.__silhouetteRenderCounts.App || 0) + 1;
@@ -950,6 +1129,8 @@ function App({ initialPath, electronAPI, initialUser, initialData }) {
   const [successSeconds, setSuccessSeconds] = React.useState(4);
   const firstCommitLogged = React.useRef(false);
   const startupReadyNotified = React.useRef(false);
+  const routeNavigationStartedAt = React.useRef(null);
+  const fullDataLoadedRef = React.useRef(false);
 
   function notifyStartupReady(reason = "startup-ready") {
     if (startupReadyNotified.current) return;
@@ -971,6 +1152,14 @@ function App({ initialPath, electronAPI, initialUser, initialData }) {
     });
   }, [currentPath, currentUser]);
 
+  React.useLayoutEffect(() => {
+    if (!currentUser) return;
+    const startedAt = routeNavigationStartedAt.current;
+    const duration = startedAt ? Math.round(performance.now() - startedAt) : 0;
+    perfMark("route committed", `path=${currentPath}${startedAt ? ` duration=${duration}ms` : ""}`);
+    routeNavigationStartedAt.current = null;
+  }, [currentPath, currentUser]);
+
   React.useEffect(() => {
     function handleHashChange() {
       setCurrentPath(routeFromLocation(window.location));
@@ -983,17 +1172,26 @@ function App({ initialPath, electronAPI, initialUser, initialData }) {
     let cancelled = false;
     const api = electronAPI || window.electronAPI;
     const loadStartup = api && typeof api.loadStartupData === "function" ? api.loadStartupData : (api && typeof api.loadData === "function" ? api.loadData : null);
-    if (initialData || !loadStartup) {
+    if (initialData) {
       setAuthLoading(false);
-      notifyStartupReady(initialData ? "initial-data-present" : "startup-load-unavailable");
+      notifyStartupReady("initial-data-present");
+      return () => { cancelled = true; };
+    }
+
+    const startupPromise = startupDataPromise || (loadStartup ? loadStartup() : null);
+    if (!startupPromise) {
+      setAuthLoading(false);
+      notifyStartupReady("startup-load-unavailable");
       return () => { cancelled = true; };
     }
 
     setAuthLoading(true);
     const loadStartedAt = performance.now();
-    const loadLabel = api && typeof api.loadStartupData === "function" ? "api.loadStartupData" : "api.loadData";
-    perfMark(`${loadLabel} started`);
-    loadStartup()
+    const loadLabel = startupDataPromise
+      ? (api && typeof api.loadStartupData === "function" ? "api.loadStartupData prefetch" : "api.loadData prefetch")
+      : (api && typeof api.loadStartupData === "function" ? "api.loadStartupData" : "api.loadData");
+    perfMark(`${loadLabel} awaiting`);
+    startupPromise
       .then((data) => {
         if (!cancelled) {
           const nextData = data || {};
@@ -1019,7 +1217,7 @@ function App({ initialPath, electronAPI, initialUser, initialData }) {
       });
 
     return () => { cancelled = true; };
-  }, [electronAPI, initialData]);
+  }, [electronAPI, initialData, startupDataPromise]);
 
     React.useEffect(() => {
     function handleDataUpdated(event) {
@@ -1032,6 +1230,33 @@ function App({ initialPath, electronAPI, initialUser, initialData }) {
     return () => window.removeEventListener("silhouette-data-updated", handleDataUpdated);
   }, []);
 
+  React.useEffect(() => {
+    if (!currentUser || fullDataLoadedRef.current || authData?.inventory) return;
+    fullDataLoadedRef.current = true;
+    const api = electronAPI || window.electronAPI;
+    if (!api || typeof api.loadData !== "function") return;
+    const timerId = setTimeout(() => {
+      api.loadData()
+        .then((fullData) => {
+          if (fullData && typeof fullData === "object" && !authData?.inventory) {
+            setAuthData((prev) => ({
+              ...prev,
+              inventory: fullData.inventory || [],
+              orders: fullData.orders || [],
+              drafts: fullData.drafts || [],
+              expenses: fullData.expenses || [],
+              prList: fullData.prList || [],
+              auditLog: fullData.auditLog || []
+            }));
+          }
+        })
+        .catch((err) => {
+          console.error("[APP] Background inventory load failed:", err);
+          fullDataLoadedRef.current = false;
+        });
+    }, 100);
+    return () => clearTimeout(timerId);
+  }, [currentUser, electronAPI]);
 
   React.useEffect(() => {
     if (!successState || !pendingUser) return undefined;
@@ -1063,6 +1288,8 @@ function App({ initialPath, electronAPI, initialUser, initialData }) {
       if (event.defaultPrevented) return;
     }
     window.location.hash = normalized;
+    routeNavigationStartedAt.current = performance.now();
+    perfMark("route navigation requested", `path=${normalized}`);
     setCurrentPath(normalized);
   }
 
@@ -1165,7 +1392,7 @@ function App({ initialPath, electronAPI, initialUser, initialData }) {
     const route = ROUTES.find((item) => item.path === currentPath) || ROUTES.find((item) => item.path === DEFAULT_ROUTE);
     if (!route) return h(LegacyFallbackView);
     const RouteModule = getRouteModule(route.module);
-    const routeInitialData = authData && !authData.startupOnly ? authData : null;
+    const routeInitialData = authData && !authData.startupOnly && !authData.moduleData ? authData : null;
     if (route.module === "dashboard") {
       return h(RouteModule, {
         currentUser,
@@ -1179,6 +1406,13 @@ function App({ initialPath, electronAPI, initialUser, initialData }) {
         currentUser,
         electronAPI: electronAPI || window.electronAPI,
         initialData: routeInitialData
+      });
+    }
+    if (route.module === "clinical-services") {
+      return h(RouteModule, {
+        currentUser,
+        electronAPI: electronAPI || window.electronAPI,
+        initialData: null
       });
     }
     if (route.module === "drafts") {

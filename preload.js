@@ -1,7 +1,17 @@
 const { contextBridge, ipcRenderer } = require("electron");
 
 contextBridge.exposeInMainWorld("electronAPI", {
+  loadStartupData: () => ipcRenderer.invoke("load-startup-data"),
   loadData: () => ipcRenderer.invoke("load-data"),
+  loadAuditPage: (options) => ipcRenderer.invoke("load-audit-page", options || {}),
+  loadDashboardData: (options) => ipcRenderer.invoke("load-dashboard-data", options || {}),
+  loadModuleData: (moduleName, options) => ipcRenderer.invoke("load-module-data", moduleName || "", options || {}),
+  loadRecordsPage: (options) => ipcRenderer.invoke("load-records-page", options || {}),
+  searchPatients: (query, options) => ipcRenderer.invoke("search-patients", query || "", options || {}),
+  updateRecordOrder: (payload) => ipcRenderer.invoke("update-record-order", payload || {}),
+  deleteRecordOrder: (payload) => ipcRenderer.invoke("delete-record-order", payload || {}),
+  loadAnalysisData: () => ipcRenderer.invoke("load-analysis-data"),
+  createUserAccount: (payload) => ipcRenderer.invoke("create-user-account", payload || {}),
   saveData: (data) => ipcRenderer.invoke("save-data", data),  // FIXED
   // Synchronous save (blocks until main confirms write)
   saveDataSync: (data) => {
@@ -16,6 +26,7 @@ contextBridge.exposeInMainWorld("electronAPI", {
   onStartShutdown: (callback) => ipcRenderer.on('start-safe-shutdown', (event, ...args) => { try { callback(...args); } catch (e) { console.error('onStartShutdown callback error', e); } }),
   // Tell main to finalize quit after renderer confirmed save
   confirmShutdown: () => ipcRenderer.send('confirm-shutdown'),
+  notifyStartupUiReady: () => ipcRenderer.send("startup-ui-ready"),
   backupData: () => ipcRenderer.invoke("backup-data"),
   restoreData: () => ipcRenderer.invoke("restore-data"),
   getSyncStatus: () => ipcRenderer.invoke("sync-status"),

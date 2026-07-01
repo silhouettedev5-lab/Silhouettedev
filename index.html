@@ -4,7 +4,25 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Silhouette Diagnostic Consultants</title>
-    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        window.__SILHOUETTE_STARTUP_PERF__ = {
+            startedAt: performance.now(),
+            marks: []
+        };
+        window.__silhouettePerfMark = function(label, details) {
+            try {
+                var elapsed = Math.round(performance.now() - window.__SILHOUETTE_STARTUP_PERF__.startedAt);
+                var memory = performance.memory ? ' heap=' + Math.round(performance.memory.usedJSHeapSize / 1024 / 1024) + 'MB' : '';
+                var suffix = details ? ' ' + details : '';
+                window.__SILHOUETTE_STARTUP_PERF__.marks.push({ label: label, elapsed: elapsed, details: details || '' });
+                console.info('[PERF] ' + label + ': ' + elapsed + 'ms' + memory + suffix);
+            } catch (error) {
+                console.info('[PERF] ' + label);
+            }
+        };
+        window.__silhouettePerfMark('index.html head script');
+    </script>
+    <script type="application/x-silhouette-legacy" src="https://cdn.tailwindcss.com"></script>
     <style>
          
         :root {
@@ -1725,7 +1743,83 @@
 }
 
     
-    </style>
+    
+        .module-tabs {
+            display: flex;
+            gap: 0.5rem;
+            flex-wrap: wrap;
+            margin: 0 0 1rem;
+        }
+
+        .module-tabs button {
+            border: 1px solid var(--border, rgba(148, 163, 184, 0.3));
+            background: var(--surface, rgba(255, 255, 255, 0.72));
+            color: var(--text, #111827);
+            border-radius: 8px;
+            padding: 0.65rem 0.95rem;
+            font-weight: 700;
+            cursor: pointer;
+        }
+
+        .module-tabs button.active {
+            background: var(--primary, #2563eb);
+            color: #fff;
+            border-color: var(--primary, #2563eb);
+        }
+
+        .clinical-specialist-card {
+            text-align: left;
+            cursor: pointer;
+        }
+
+        .clinical-chart-card .analysis-bar-row small {
+            min-width: 7rem;
+            text-align: right;
+            color: var(--muted, #64748b);
+        }
+
+        .clinical-services-button {
+            font-size: 1.05rem;
+        }
+
+        .clinical-config-overlay {
+            position: fixed !important;
+            inset: 0 !important;
+            z-index: 10000 !important;
+            display: flex !important;
+            align-items: center !important;
+            justify-content: center !important;
+            padding: clamp(1rem, 3vw, 2rem) !important;
+            overflow-y: auto !important;
+            background: rgba(15, 23, 42, 0.58) !important;
+            box-sizing: border-box !important;
+        }
+
+        .clinical-config-modal {
+            width: min(720px, calc(100vw - 2rem)) !important;
+            max-width: min(720px, calc(100vw - 2rem)) !important;
+            max-height: calc(100vh - 2rem) !important;
+            overflow-y: auto !important;
+            margin: auto !important;
+            box-sizing: border-box !important;
+        }
+
+        .clinical-config-modal .module-form-grid {
+            grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+        }
+
+        @media (max-width: 640px) {
+            .clinical-config-overlay {
+                align-items: flex-start !important;
+                padding: 0.75rem !important;
+            }
+
+            .clinical-config-modal {
+                width: 100% !important;
+                max-width: 100% !important;
+                max-height: calc(100vh - 1.5rem) !important;
+            }
+        }</style>
 </head>
 <body>
     <!-- Immersive Header Sensor (top 2px) -->
@@ -1748,12 +1842,48 @@
     </div>
 
     <script>
+        (function(){
+            try {
+                const reactOnly = !(new URLSearchParams(window.location.search || '').get('legacy') === '1');
+                window.__SILHOUETTE_REACT_ONLY__ = reactOnly;
+                if (reactOnly) {
+                    const sensor = document.getElementById('immersive-sensor');
+                    const header = document.getElementById('immersive-header');
+                    if (sensor) sensor.style.display = 'none';
+                    if (header) header.style.display = 'none';
+                    console.info('[LEGACY] Disabled');
+                }
+            } catch (error) {
+                window.__SILHOUETTE_REACT_ONLY__ = true;
+                const sensor = document.getElementById('immersive-sensor');
+                const header = document.getElementById('immersive-header');
+                if (sensor) sensor.style.display = 'none';
+                if (header) header.style.display = 'none';
+                console.info('[LEGACY] Disabled');
+            }
+        })();
+    </script>
+
+    <script type="application/x-silhouette-legacy">
         // Immersive header interactions: show when cursor at top, wire window controls
         (function(){
             try {
+                function isReactRuntimeActiveEarly() {
+                    try {
+                        return !(new URLSearchParams(window.location.search || '').get('legacy') === '1');
+                    } catch (error) {
+                        return true;
+                    }
+                }
+
                 const sensor = document.getElementById('immersive-sensor');
                 const header = document.getElementById('immersive-header');
                 if (!sensor || !header) return;
+                if (isReactRuntimeActiveEarly()) {
+                    sensor.style.display = 'none';
+                    header.style.display = 'none';
+                    return;
+                }
 
                 let hideTimer = null;
                 let isHeaderHovered = false;
@@ -1822,7 +1952,7 @@
 
     </script>
 
-    <script>
+    <script type="application/x-silhouette-legacy">
         // ====== APPLICATION STATE & MOCK DATA ======
         const appState = {
             currentUser: null,
@@ -2928,6 +3058,8 @@ function getMockData() {
  * - Merge recovered data with current in-memory data (never replace)
  */
 async function loadData() {
+    if (isReactRuntimeActive()) return;
+
     // Safety check: only attempt Electron API if running in desktop (preload) mode
     if (isDesktop) {
         try {
@@ -3176,6 +3308,7 @@ async function submitBilling() {
 }
 
 // 3) beforeunload handler - attempt blocking save if there is unsaved billing or recent changes
+if (!isReactRuntimeActive()) {
 window.addEventListener('beforeunload', function (e) {
     // If a blocking save is already in progress, allow navigation (it will handle close)
     if (blockingSaveInProgress) {
@@ -3228,9 +3361,11 @@ window.addEventListener('beforeunload', function (e) {
         }
     }
 });
+}
 
 // 4) Optional main-process integration: if main sends an 'app-close' call to renderer, respond to it and confirm only after saving
 // This depends on main process exposing `onAppClose` and `confirmCanClose` (best-effort, non-breaking if absent)
+if (!isReactRuntimeActive()) {
 try {
     if (window.electronAPI && typeof window.electronAPI.onAppClose === 'function') {
         window.electronAPI.onAppClose(async () => {
@@ -3251,6 +3386,7 @@ try {
     }
 } catch (e) {
     console.warn('App close IPC integration not available or failed to initialize:', e);
+}
 }
 
 function autoSave() {
@@ -4640,6 +4776,8 @@ async function saveData() {
 
 // ====== RENDER FUNCTIONS ======
 const loadPreferences = function() {
+    if (isReactRuntimeActive()) return;
+
     // Load theme
     const savedTheme = localStorage.getItem('appTheme') || 'light';
     const savedColorTheme = localStorage.getItem('appColorTheme') || 'blue';
@@ -13107,6 +13245,8 @@ function onLoginSuccess(user) {
         let renderQueued = false;
 
         function renderApp() {
+            if (isReactRuntimeActive()) return;
+
             if (renderInProgress) {
                 renderQueued = true;
                 return;
@@ -13561,7 +13701,20 @@ function onLoginSuccess(user) {
             });
         }
 
+        function isReactRuntimeActive() {
+            try {
+                return !(new URLSearchParams(window.location.search || '').get('legacy') === '1');
+            } catch (error) {
+                return true;
+            }
+        }
+
         window.addEventListener('DOMContentLoaded', async () => {
+            if (isReactRuntimeActive()) {
+                console.info('[LEGACY] Disabled');
+                return;
+            }
+
             loadPreferences();
             await loadData();
             renderApp();
@@ -13736,6 +13889,7 @@ function onLoginSuccess(user) {
         }
     </style>
     <div id="react-root"></div>
+    <script>window.__silhouettePerfMark && window.__silhouettePerfMark('React bundle script tag reached');</script>
     <script src="./dist/renderer/react-renderer.js"></script>
 
     <!-- Saving overlay inserted by automated patch -->

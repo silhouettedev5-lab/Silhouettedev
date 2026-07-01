@@ -39,6 +39,18 @@ function filterOrdersByDateRange(orders = [], range = {}) {
   });
 }
 
+function filterOrdersByMonthYear(orders = [], filters = {}) {
+  const selectedMonth = filters.month && filters.month !== "all" ? String(filters.month).padStart(2, "0") : "";
+  const selectedYear = filters.year && filters.year !== "all" ? String(filters.year) : "";
+  return (orders || []).filter((order) => {
+    const date = toDate(order.date);
+    if (!date) return false;
+    const month = String(date.getMonth() + 1).padStart(2, "0");
+    const year = String(date.getFullYear());
+    return (!selectedMonth || month === selectedMonth) && (!selectedYear || year === selectedYear);
+  });
+}
+
 function calculateFilteredStats(orders = [], range = {}) {
   const filtered = filterOrdersByDateRange(orders, range);
   return {
@@ -214,6 +226,58 @@ function calculateReferralAnalytics(orders = [], prList = [], range = {}, invent
   };
 }
 
+function calculatePRReportRows(orders = [], prList = [], filters = {}, inventory = []) {
+  const source = filters && (filters.month || filters.year) ? filterOrdersByMonthYear(orders, filters) : (orders || []);
+  const referrals = calculateReferralAnalytics(source, prList, {}, inventory);
+  const byName = {};
+  referrals.prTotals.forEach((item) => {
+    byName[item.name] = {
+      name: item.name,
+      patients: item.orders,
+      revenue: item.revenue,
+      commission: item.commission,
+      companyRevenue: item.revenue - item.commission,
+      percentage: 0
+    };
+  });
+  (prList || []).forEach((pr) => {
+    const name = pr && pr.name ? pr.name : "";
+    if (!name || byName[name]) return;
+    byName[name] = { name, patients: 0, revenue: 0, commission: 0, companyRevenue: 0, percentage: 0 };
+  });
+  const totalRevenue = Object.values(byName).reduce((sum, item) => sum + Number(item.revenue || 0), 0);
+  return Object.values(byName).map((item) => ({
+    ...item,
+    percentage: totalRevenue > 0 ? (Number(item.revenue || 0) / totalRevenue) * 100 : 0
+  })).sort((a, b) => (b.revenue - a.revenue) || a.name.localeCompare(b.name));
+}
+
+function calculateHospitalReportRows(orders = [], prList = [], filters = {}) {
+  const source = filters && (filters.month || filters.year) ? filterOrdersByMonthYear(orders, filters) : (orders || []);
+  const referrals = calculateReferralAnalytics(source, prList, {}, []);
+  const totalRevenue = referrals.hospitalTotals.reduce((sum, item) => sum + Number(item.totalRevenue || 0), 0);
+  return referrals.hospitalTotals.map((item) => ({
+    hospital: item.hospital,
+    patients: item.orders,
+    revenue: item.totalRevenue,
+    averageRevenue: item.orders > 0 ? item.totalRevenue / item.orders : 0,
+    percentage: totalRevenue > 0 ? (Number(item.totalRevenue || 0) / totalRevenue) * 100 : 0
+  })).sort((a, b) => (b.revenue - a.revenue) || a.hospital.localeCompare(b.hospital));
+}
+
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function formatPercentage(value) {
+  return `${Number(value || 0).toFixed(2)}%`;
+}
+
 function calculateStaffAnalytics(orders = []) {
   const staff = {};
   (orders || []).forEach((order) => {
@@ -272,6 +336,32 @@ function buildAnalyticsCsv({ orders = [], prList = [], inventory = [], range = {
   return buildCsv(rows);
 }
 
+function buildPRReportCsv(rows = []) {
+  return buildCsv([
+    ["S/N", "PR Agent", "Patients", "Revenue Generated", "Commission", "Company Revenue", "Percentage"],
+    ...rows.map((row, index) => [index + 1, row.name, row.patients, row.revenue, row.commission, row.companyRevenue, formatPercentage(row.percentage)])
+  ]);
+}
+
+function buildHospitalReportCsv(rows = []) {
+  return buildCsv([
+    ["S/N", "Hospital", "Patients", "Revenue", "Average Revenue per Patient", "Percentage"],
+    ...rows.map((row, index) => [index + 1, row.hospital, row.patients, row.revenue, row.averageRevenue, formatPercentage(row.percentage)])
+  ]);
+}
+
+function buildReferralReportHtml({ title = "Referral Report", type = "pr", rows = [], filters = {}, companyProfile = {} }) {
+  const period = `${filters.month && filters.month !== "all" ? String(filters.month).padStart(2, "0") : "All months"} / ${filters.year && filters.year !== "all" ? filters.year : "All years"}`;
+  const headers = type === "hospital"
+    ? ["S/N", "Hospital", "Patients", "Revenue", "Average Revenue per Patient", "Percentage"]
+    : ["S/N", "PR Agent", "Patients", "Revenue Generated", "Commission", "Company Revenue", "Percentage"];
+  const body = rows.map((row, index) => type === "hospital"
+    ? `<tr><td>${index + 1}</td><td>${escapeHtml(row.hospital)}</td><td>${row.patients}</td><td>${formatCurrency(row.revenue)}</td><td>${formatCurrency(row.averageRevenue)}</td><td>${formatPercentage(row.percentage)}</td></tr>`
+    : `<tr><td>${index + 1}</td><td>${escapeHtml(row.name)}</td><td>${row.patients}</td><td>${formatCurrency(row.revenue)}</td><td>${formatCurrency(row.commission)}</td><td>${formatCurrency(row.companyRevenue)}</td><td>${formatPercentage(row.percentage)}</td></tr>`
+  ).join("");
+  return `<!doctype html><html><head><title>${escapeHtml(title)}</title><style>body{font-family:Arial,sans-serif;color:#111827;margin:24px}h1{margin-bottom:4px}.meta{color:#475569;margin-bottom:18px}table{width:100%;border-collapse:collapse;font-size:13px}th,td{border:1px solid #d1d5db;padding:8px;text-align:left}th{background:#eff6ff}td:nth-child(n+3){text-align:right}</style></head><body><h1>${escapeHtml(title)}</h1><div class="meta"><strong>${escapeHtml(companyProfile.name || "Silhouette")}</strong><br>Period: ${escapeHtml(period)}<br>Generated: ${escapeHtml(new Date().toLocaleString())}</div><table><thead><tr>${headers.map((header) => `<th>${escapeHtml(header)}</th>`).join("")}</tr></thead><tbody>${body || `<tr><td colspan="${headers.length}">No records found.</td></tr>`}</tbody></table></body></html>`;
+}
+
 function buildSummaryExport(data) {
   const range = data.range || {};
   const stats = calculateFilteredStats(data.orders || [], range);
@@ -299,20 +389,27 @@ function buildAnalyticsReportHtml({ orders = [], prList = [], inventory = [], ra
 module.exports = {
   buildAnalyticsCsv,
   buildAnalyticsReportHtml,
+  buildHospitalReportCsv,
+  buildPRReportCsv,
+  buildReferralReportHtml,
   buildSummaryExport,
   calculateFilteredStats,
+  calculateHospitalReportRows,
   calculateOrderCommission,
   calculateOrderStats,
   calculateOutstandingBalances,
   calculatePaymentAnalytics,
   calculateReferralAnalytics,
+  calculatePRReportRows,
   calculateRevenueAnalytics,
   calculateServiceAnalytics,
   calculateStaffAnalytics,
   calculateTrendAnalytics,
   canViewAnalysis,
   filterOrdersByDateRange,
+  filterOrdersByMonthYear,
   formatCurrency,
+  formatPercentage,
   getDefaultDateRange,
   getServiceName,
   toDateString

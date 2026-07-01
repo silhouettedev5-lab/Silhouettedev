@@ -59,24 +59,36 @@ function DraftCard({ draft, onContinue, onDelete }) {
 function ReactDraftsModule({ electronAPI, initialData, onNavigate }) {
   const [data, setData] = React.useState(initialData || null);
   const [loading, setLoading] = React.useState(!initialData);
+  const [refreshing, setRefreshing] = React.useState(false);
   const [error, setError] = React.useState(null);
   const [query, setQuery] = React.useState("");
   const [sortBy, setSortBy] = React.useState("recent");
+  const hasLoadedRef = React.useRef(Boolean(initialData));
+  const loadRequestRef = React.useRef(0);
 
   async function load() {
     if (initialData) {
       setData(initialData);
       setLoading(false);
+      hasLoadedRef.current = true;
       return;
     }
-    setLoading(true);
+    const requestId = ++loadRequestRef.current;
+    if (hasLoadedRef.current) setRefreshing(true);
+    else setLoading(true);
     setError(null);
     try {
-      setData(await loadDraftsData(electronAPI));
+      const nextData = await loadDraftsData(electronAPI);
+      if (requestId !== loadRequestRef.current) return;
+      setData(nextData);
+      hasLoadedRef.current = true;
     } catch (err) {
-      setError(err.message || "Unable to load drafts.");
+      if (requestId === loadRequestRef.current) setError(err.message || "Unable to load drafts.");
     } finally {
-      setLoading(false);
+      if (requestId === loadRequestRef.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }
 
@@ -98,8 +110,8 @@ function ReactDraftsModule({ electronAPI, initialData, onNavigate }) {
     if (onNavigate) onNavigate("/billing");
   }
 
-  if (loading) return h(AssemblyLoader, { className: "react-module", panels: 6 });
-  if (error) return h("section", { className: "react-placeholder-view" }, h("h2", null, "Drafts"), h("p", null, error));
+  if (loading && !data) return h(AssemblyLoader, { className: "react-module", panels: 6 });
+  if (error && !data) return h("section", { className: "react-placeholder-view" }, h("h2", null, "Drafts"), h("p", null, error));
 
   const drafts = filterDrafts(data && data.drafts ? data.drafts : [], query, sortBy);
 
@@ -109,8 +121,12 @@ function ReactDraftsModule({ electronAPI, initialData, onNavigate }) {
         h("h2", null, "Drafts"),
         h("p", { className: "module-muted" }, "Recover saved billing work without changing completed records.")
       ),
-      h("button", { type: "button", className: "react-secondary-button", onClick: load }, "Refresh")
+      h("div", { className: "module-actions" },
+        refreshing ? h("span", { className: "module-muted", role: "status" }, "Updating...") : null,
+        h("button", { type: "button", className: "react-secondary-button", onClick: load, disabled: refreshing }, "Refresh")
+      )
     ),
+    error ? h("div", { className: "module-error" }, error) : null,
     h("section", { className: "module-panel" },
       h("div", { className: "module-filter-grid" },
         h("label", null, "Search Drafts", h("input", { value: query, placeholder: "Patient, PID, phone, staff...", onChange: (event) => setQuery(event.target.value) })),

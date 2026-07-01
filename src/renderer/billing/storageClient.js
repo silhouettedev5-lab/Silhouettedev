@@ -9,7 +9,9 @@ function getElectronAPI(electronAPI = globalThis.window && globalThis.window.ele
 
 async function loadBillingData(electronAPI) {
   const api = getElectronAPI(electronAPI);
-  const data = await api.loadData();
+  const data = typeof api.loadModuleData === "function"
+    ? await api.loadModuleData("billing")
+    : await api.loadData();
   return {
     users: data.users || [],
     prList: data.prList || [],
@@ -17,7 +19,10 @@ async function loadBillingData(electronAPI) {
     drafts: data.drafts || [],
     orders: data.orders || [],
     auditLog: data.auditLog || [],
-    companyProfile: data.companyProfile || {}
+    companyProfile: data.companyProfile || {},
+    moduleData: data.moduleData === true,
+    moduleName: data.moduleName || "billing",
+    moduleKeys: data.moduleKeys || ["users", "prList", "inventory", "drafts", "orders", "companyProfile"]
   };
 }
 

@@ -30,6 +30,7 @@ const {
   getQuickStatPatients
 } = require("./dashboardLogic");
 const { loadDashboardData } = require("./storageClient");
+const { ResponsiveTableContainer } = require("../shared/ResponsiveTableContainer");
 
 const h = React.createElement;
 
@@ -236,7 +237,7 @@ function DailyTestSummary({ rows }) {
     h("h3", null, "Daily Test Summary by Category"),
     rows.length === 0
       ? h("div", { className: "dashboard-empty" }, "No tests recorded for this day.")
-      : h("table", { className: "dashboard-table" },
+      : h(ResponsiveTableContainer, { label: "Daily test summary table" }, h("table", { className: "dashboard-table" },
         h("thead", null,
           h("tr", null,
             h("th", null, "Test Category"),
@@ -251,7 +252,7 @@ function DailyTestSummary({ rows }) {
             h("td", { style: { textAlign: "right" } }, formatCurrency(row.totalAmount))
           ))
         )
-      )
+      ))
   );
 }
 
@@ -355,7 +356,7 @@ function PaymentMethodModal({ method, date, patients, onClose }) {
   const total = patients.reduce((sum, patient) => sum + patient.amount, 0);
   const content = patients.length === 0
     ? h("div", { className: "dashboard-empty" }, `No patients paid via ${method.charAt(0).toUpperCase() + method.slice(1)} on this date.`)
-    : h("div", { className: "dashboard-modal-table-wrap" },
+    : h(ResponsiveTableContainer, { className: "dashboard-modal-table-wrap", label: `${labels[method]} patient table` },
       h("table", { className: "dashboard-table" },
         h("thead", null,
           h("tr", null,
@@ -404,7 +405,7 @@ function QuickStatModal({ statType, patients, onClose }) {
   const countLabel = statType === "patients" ? "Patient count" : "Record count";
   const content = patients.length === 0
     ? h("div", { className: "dashboard-empty" }, "No data available for this category.")
-    : h("div", { className: "dashboard-modal-table-wrap" },
+    : h(ResponsiveTableContainer, { className: "dashboard-modal-table-wrap", label: `${labels[statType] || "Dashboard details"} table` },
       h("table", { className: "dashboard-table" },
         h("thead", null,
           h("tr", null,
@@ -448,16 +449,19 @@ function ExpenseProfitModal({ statType, cards, expenses, orders, date, onClose }
     monthlyProfit: "Monthly Profit"
   };
   const selectedDate = new Date(date || new Date());
-  const sameDay = (value) => new Date(value).toISOString().slice(0, 10) === selectedDate.toISOString().slice(0, 10);
+  const sameDay = (value) => {
+    const next = new Date(value);
+    return !Number.isNaN(next.getTime()) && next.toISOString().slice(0, 10) === selectedDate.toISOString().slice(0, 10);
+  };
   const sameMonth = (value) => {
     const next = new Date(value);
-    return next.getMonth() === selectedDate.getMonth() && next.getFullYear() === selectedDate.getFullYear();
+    return !Number.isNaN(next.getTime()) && next.getMonth() === selectedDate.getMonth() && next.getFullYear() === selectedDate.getFullYear();
   };
   const monthly = statType === "monthlyExpenses" || statType === "monthlyProfit";
-  const expenseRows = (expenses || []).filter((expense) => monthly ? sameMonth(expense.date) : sameDay(expense.date));
-  const revenueRows = (orders || []).filter((order) => monthly ? sameMonth(order.date) : sameDay(order.date));
-  const revenue = revenueRows.reduce((sum, order) => sum + Number(order.total || 0), 0);
-  const spend = expenseRows.reduce((sum, expense) => sum + Number(expense.amount || 0), 0);
+  const expenseRows = (expenses || []).filter(Boolean).filter((expense) => monthly ? sameMonth(expense?.date) : sameDay(expense?.date));
+  const revenueRows = (orders || []).filter(Boolean).filter((order) => monthly ? sameMonth(order?.date) : sameDay(order?.date));
+  const revenue = revenueRows.reduce((sum, order) => sum + Number(order?.total || 0), 0);
+  const spend = expenseRows.reduce((sum, expense) => sum + Number(expense?.amount || 0), 0);
   const profit = revenue - spend;
   return renderPortal(h("div", { className: "modal-overlay react-fullscreen-modal", onClick: onClose },
     h("div", { className: "modal-content dashboard-stat-modal dashboard-expense-profit-modal", onClick: (event) => event.stopPropagation() },
@@ -470,7 +474,7 @@ function ExpenseProfitModal({ statType, cards, expenses, orders, date, onClose }
         h("div", { className: "module-stat-card" }, h("div", { className: "module-stat-label" }, "Expenses"), h("div", { className: "module-stat-value" }, formatCurrency(spend))),
         h("div", { className: "module-stat-card" }, h("div", { className: "module-stat-label" }, "Net Profit"), h("div", { className: "module-stat-value" }, formatCurrency(profit)))
       ),
-      expenseRows.length === 0 ? h("div", { className: "dashboard-empty" }, "No expense rows found for this period.") : h("div", { className: "dashboard-modal-table-wrap" },
+      expenseRows.length === 0 ? h("div", { className: "dashboard-empty" }, "No expense rows found for this period.") : h(ResponsiveTableContainer, { className: "dashboard-modal-table-wrap", label: "Expense rows table" },
         h("table", { className: "dashboard-table" },
           h("thead", null, h("tr", null, h("th", null, "Date"), h("th", null, "Purpose"), h("th", null, "Category"), h("th", { style: { textAlign: "right" } }, "Amount"))),
           h("tbody", null, expenseRows.map((expense) => h("tr", { key: expense.id },
@@ -502,35 +506,62 @@ function DashboardSkeleton() {
   );
 }
 
+function dashboardDataCountSummary(data = {}) {
+  return [
+    `orders=${Array.isArray(data.orders) ? data.orders.length : 0}`,
+    `inventory=${Array.isArray(data.inventory) ? data.inventory.length : 0}`,
+    `expenses=${Array.isArray(data.expenses) ? data.expenses.length : 0}`
+  ].join(" ");
+}
+
 function ReactDashboardModule({ currentUser, electronAPI, initialData, onNavigate }) {
   const [data, setData] = React.useState(initialData || null);
   const [loading, setLoading] = React.useState(!initialData);
+  const [refreshing, setRefreshing] = React.useState(false);
   const [error, setError] = React.useState(null);
   const [summaryDate, setSummaryDate] = React.useState(new Date());
   const [paymentMethodModal, setPaymentMethodModal] = React.useState(null);
   const [quickStatModal, setQuickStatModal] = React.useState(null);
   const [refreshCount, setRefreshCount] = React.useState(0);
+  const hasLoadedRef = React.useRef(Boolean(initialData));
+  const summaryDateKey = React.useMemo(() => {
+    const date = new Date(summaryDate || new Date());
+    return Number.isNaN(date.getTime()) ? new Date().toISOString().slice(0, 10) : date.toISOString().slice(0, 10);
+  }, [summaryDate]);
 
   const load = React.useCallback(async () => {
     if (initialData && refreshCount === 0) {
-      setData(initialData);
+      if (!hasLoadedRef.current) {
+        setData(initialData);
+        hasLoadedRef.current = true;
+      }
       setLoading(false);
       return;
     }
-    setLoading(true);
+    if (hasLoadedRef.current) setRefreshing(true);
+    else setLoading(true);
     setError(null);
     try {
-      setData(await loadDashboardData(electronAPI));
+      const nextData = await loadDashboardData(electronAPI, { date: summaryDateKey });
+      console.info(`[LOADER] Dashboard React state update requested ${dashboardDataCountSummary(nextData)}`);
+      setData(nextData);
+      hasLoadedRef.current = true;
     } catch (err) {
       setError(err.message || "Unable to load dashboard data.");
     } finally {
       setLoading(false);
+      setRefreshing(false);
     }
-  }, [electronAPI, initialData, refreshCount]);
+  }, [electronAPI, initialData, refreshCount, summaryDateKey]);
 
   React.useEffect(() => {
     load();
   }, [load]);
+
+  React.useEffect(() => {
+    if (!data) return;
+    console.info(`[LOADER] Dashboard React state received ${dashboardDataCountSummary(data)}`);
+  }, [data]);
 
   React.useEffect(() => {
     function handleDateFilter(event) {
@@ -550,12 +581,13 @@ function ReactDashboardModule({ currentUser, electronAPI, initialData, onNavigat
     };
   }, [paymentMethodModal, quickStatModal]);
 
-  if (loading) return h(DashboardSkeleton);
-  if (error) return h("section", { className: "react-placeholder-view" }, h("h2", null, "Dashboard"), h("p", null, error));
+  if (loading && !data) return h(DashboardSkeleton);
+  if (error && !data) return h("section", { className: "react-placeholder-view" }, h("h2", null, "Dashboard"), h("p", null, error));
 
   const user = currentUser || { fullName: "React Shell User", role: "Staff" };
   const selectedDate = summaryDate || new Date();
   const viewModel = buildDashboardViewModel({ data, currentUser: user, appDate: selectedDate, summaryDate: selectedDate });
+  console.info(`[LOADER] Dashboard post-load filter sourceRows=${Array.isArray(data.orders) ? data.orders.length : 0} selectedDate=${summaryDateKey} todayPatients=${viewModel.cards.todaysPatients || 0} dailyTestRows=${Array.isArray(viewModel.dailyTestSummary) ? viewModel.dailyTestSummary.length : 0}`);
   if (!viewModel.canView) {
     return h("section", { className: "react-placeholder-view" }, h("h2", null, "Dashboard"), h("p", null, "Please log in to view the dashboard."));
   }
@@ -566,7 +598,8 @@ function ReactDashboardModule({ currentUser, electronAPI, initialData, onNavigat
 
   return h(motion.section, { className: "react-dashboard dashboard-reveal dashboard-premium-canvas", initial: { opacity: 0 }, animate: { opacity: 1 }, transition: { duration: 0.35 } },
     h("span", { className: "dashboard-welcome-sr" }, `Welcome, ${user.fullName}!`),
-    h("button", { type: "button", className: "dashboard-refresh-button", onClick: () => setRefreshCount((count) => count + 1) }, "Refresh"),
+    error ? h("div", { className: "module-error" }, error) : null,
+    h("button", { type: "button", className: "dashboard-refresh-button", onClick: () => setRefreshCount((count) => count + 1), disabled: refreshing }, refreshing ? "Updating..." : "Refresh"),
     h(NavigationCards, {
       actions: viewModel.navigationActions,
       onNavigate: (route, action) => {

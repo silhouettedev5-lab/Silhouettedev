@@ -18,11 +18,12 @@ const {
   replaceOrder,
   toDateString
 } = require("./recordsLogic");
-const { loadRecordsData, saveRecordsData } = require("./storageClient");
+const { loadRecordsData, saveRecordsData, updateRecordOrder, deleteRecordOrder } = require("./storageClient");
 const { AssemblyLoader } = require("../shared/CardComponents");
 const { buildReceiptHTML } = require("../billing/receiptTemplate");
 
 const h = React.createElement;
+const RECORDS_PAGE_SIZE = 50;
 
 function renderPortal(node) {
   if (typeof document !== "undefined" && document.body) return ReactDOM.createPortal(node, document.body);
@@ -41,7 +42,8 @@ function downloadTextFile(name, content, type = "text/csv") {
 }
 
 function buildRecordsReportHtml(orders = [], title = "Patient Records") {
-  return `<!doctype html><html><head><title>${title}</title><style>body{font-family:Arial,sans-serif;color:#111827}table{width:100%;border-collapse:collapse}th,td{border:1px solid #d1d5db;padding:8px;text-align:left}th{background:#eff6ff}.right{text-align:right}</style></head><body><h1>${title}</h1><p>Records: <strong>${orders.length}</strong></p><table><thead><tr><th>Patient</th><th>PID</th><th>Services</th><th>Total</th><th>Status</th><th>Referred By</th><th>Date</th></tr></thead><tbody>${orders.map((order) => `<tr><td>${order.patientName || ""}</td><td>${order.pid || ""}</td><td>${(order.services || []).map((service) => typeof service === "string" ? service : service.name).join("; ")}</td><td class="right">${formatCurrency(order.total || 0)}</td><td>${order.status || ""}</td><td>${order.referredBy || ""}</td><td>${toDateString(order.date)}</td></tr>`).join("")}</tbody></table></body></html>`;
+  const safeOrders = (orders || []).filter(Boolean);
+  return `<!doctype html><html><head><title>${title}</title><style>body{font-family:Arial,sans-serif;color:#111827}table{width:100%;border-collapse:collapse}th,td{border:1px solid #d1d5db;padding:8px;text-align:left}th{background:#eff6ff}.right{text-align:right}</style></head><body><h1>${title}</h1><p>Records: <strong>${safeOrders.length}</strong></p><table><thead><tr><th>Patient</th><th>PID</th><th>Services</th><th>Total</th><th>Status</th><th>Referred By</th><th>Date</th></tr></thead><tbody>${safeOrders.map((order) => `<tr><td>${order?.patientName || ""}</td><td>${order?.pid || ""}</td><td>${(order?.services || []).map((service) => typeof service === "string" ? service : service?.name).join("; ")}</td><td class="right">${formatCurrency(order?.total || 0)}</td><td>${order?.status || ""}</td><td>${order?.referredBy || ""}</td><td>${toDateString(order?.date)}</td></tr>`).join("")}</tbody></table></body></html>`;
 }
 
 function ExportPreviewModal({ preview, onClose, onDownload }) {
@@ -70,25 +72,26 @@ function StatCard({ label, value, subtext }) {
 }
 
 function RecordCard({ order, onOpen }) {
-  const servicesList = (order.services || []).map((service) => typeof service === "string" ? service : service.name).filter(Boolean).join(", ");
-  const initials = order.patientName ? order.patientName.split(" ").map((part) => part.charAt(0)).join("").toUpperCase().slice(0, 2) : "P";
-  return h("button", { type: "button", className: "records-card", onClick: () => onOpen(order.id) },
+  if (!order) return null;
+  const servicesList = (order?.services || []).map((service) => typeof service === "string" ? service : service?.name).filter(Boolean).join(", ");
+  const initials = order?.patientName ? order.patientName.split(" ").map((part) => part.charAt(0)).join("").toUpperCase().slice(0, 2) : "P";
+  return h("button", { type: "button", className: "records-card", onClick: () => onOpen(order?.id || null) },
     h("div", { className: "records-card-avatar" }, initials),
     h("div", { className: "records-card-main" },
-      h("div", { className: "records-card-title" }, order.displayLabel || order.patientName),
+      h("div", { className: "records-card-title" }, order?.displayLabel || order?.patientName || "Unknown Patient"),
       h("div", { className: "records-card-meta" },
-        h("span", null, `PID: ${order.pid}`),
+        h("span", null, `PID: ${order?.pid || "N/A"}`),
         h("span", null, `Services: ${servicesList.substring(0, 50)}${servicesList.length > 50 ? "..." : ""}`),
-        h("span", null, `Referred By: ${order.referredBy || "N/A"}`),
-        h("span", null, `Staff: ${order.staffName || "N/A"}`),
-        h("span", null, `Date: ${toDateString(order.date)}`)
+        h("span", null, `Referred By: ${order?.referredBy || "N/A"}`),
+        h("span", null, `Staff: ${order?.staffName || "N/A"}`),
+        h("span", null, `Date: ${toDateString(order?.date)}`)
       )
     ),
     h("div", { className: "records-card-side" },
-      h("strong", null, formatCurrency(order.total)),
-      h("span", null, order.paymentMethod === "split" ? "SPLIT" : (order.paymentMethod || "cash").toUpperCase()),
-      h("span", { className: "records-badge" }, order.status),
-      h("span", { className: "records-badge" }, order.paymentStatus === "full" ? "Full" : "Installment")
+      h("strong", null, formatCurrency(order?.total || 0)),
+      h("span", null, order?.paymentMethod === "split" ? "SPLIT" : (order?.paymentMethod || "cash").toUpperCase()),
+      h("span", { className: "records-badge" }, order?.status || "N/A"),
+      h("span", { className: "records-badge" }, order?.paymentStatus === "full" ? "Full" : "Installment")
     )
   );
 }
@@ -130,15 +133,15 @@ function RecordsFilters({ filters, recordsViewDate, onFiltersChange, onDateChang
       h("button", { type: "button", className: "react-secondary-button", onClick: onClear }, "Clear Filters")
     ),
     h("div", { className: "records-date-row" },
-      h("h3", null, filters.searchAllRecords ? "Showing All Records" : `Records for: ${recordsViewDate.toLocaleDateString("en-CA")}`),
+      h("h3", null, filters?.searchAllRecords ? "Showing All Records" : `Records for: ${(recordsViewDate || new Date()).toLocaleDateString("en-CA")}`),
       h("input", {
         type: "date",
         value: toDateString(recordsViewDate),
-        disabled: Boolean(filters.searchAllRecords),
+        disabled: Boolean(filters?.searchAllRecords),
         onChange: (event) => onDateChange(new Date(event.target.value))
       }),
       h("button", { type: "button", className: "react-secondary-button", disabled: Boolean(filters.searchAllRecords), onClick: () => {
-        const next = new Date(recordsViewDate);
+        const next = new Date(recordsViewDate || new Date());
         next.setDate(next.getDate() - 1);
         onDateChange(next);
       } }, "Previous Day")
@@ -148,14 +151,14 @@ function RecordsFilters({ filters, recordsViewDate, onFiltersChange, onDateChang
         h("input", {
           type: "text",
           placeholder: "Type to search...",
-          value: filters.searchQuery || "",
+          value: filters?.searchQuery || "",
           onChange: (event) => onFiltersChange({ searchQuery: event.target.value })
         })
       ),
       h("label", { className: "records-checkbox" },
         h("input", {
           type: "checkbox",
-          checked: Boolean(filters.searchAllRecords),
+          checked: Boolean(filters?.searchAllRecords),
           onChange: (event) => onFiltersChange({ searchAllRecords: event.target.checked })
         }),
         "Search All Records"
@@ -172,9 +175,9 @@ function RecordDetailModal({ order, companyProfile, inventory, currentUser, onCl
       h("div", { className: "records-modal-header dashboard-modal-header" },
         h("h3", null, `Record Details: ${view.pid}`),
         h("div", { className: "records-actions" },
-          h("button", { type: "button", className: "react-primary-button", onClick: () => onPrintReceipt(order) }, "Print Receipt"),
-          h("button", { type: "button", className: "react-secondary-button", onClick: () => onDelete(order.id), disabled: !(currentUser && (currentUser.role === "Admin" || currentUser.role === "Staff")) }, "Delete"),
-          h("button", { type: "button", className: "react-secondary-button", onClick: onClose }, "Close")
+          h("button", { type: "button", className: "react-primary-button", onClick: (event) => { event.preventDefault(); event.stopPropagation(); onPrintReceipt(order); } }, "Print Receipt"),
+          h("button", { type: "button", className: "react-secondary-button", onClick: (event) => { event.preventDefault(); event.stopPropagation(); onDelete(order.id); }, disabled: !(currentUser && (currentUser.role === "Admin" || currentUser.role === "Staff")) }, "Delete"),
+          h("button", { type: "button", className: "react-secondary-button", onClick: (event) => { event.preventDefault(); event.stopPropagation(); onClose(); } }, "Close")
         )
       ),
       h("div", { className: "records-detail-grid" },
@@ -252,14 +255,25 @@ function DeleteRecordModal({ prepared, onCancel, onConfirm }) {
     )
   ));
 }
+
+function recordsDataCountSummary(data = {}) {
+  return [
+    `orders=${Array.isArray(data.orders) ? data.orders.length : 0}`,
+    `total=${Number(data.total || 0)}`,
+    `page=${Number(data.page || 0)}`,
+    `pageSize=${Number(data.pageSize || 0)}`,
+    `recordsPage=${Boolean(data.recordsPage)}`
+  ].join(" ");
+}
+
 function ReceiptPreviewModal({ order, companyProfile, inventory, onClose }) {
   if (!order) return null;
   const receipt = buildReceiptViewModel(order, companyProfile, inventory);
-  return h("div", { className: "modal-overlay" },
-    h("div", { className: "modal-content" },
-      h("div", { className: "records-modal-header" },
+  return renderPortal(h("div", { className: "modal-overlay react-fullscreen-modal receipt-preview-overlay", onClick: onClose },
+    h("div", { className: "modal-content receipt-preview-modal records-detail-card", onClick: (event) => event.stopPropagation() },
+      h("div", { className: "records-modal-header dashboard-modal-header" },
         h("h3", null, "Receipt Preview"),
-        h("button", { type: "button", className: "react-secondary-button", onClick: onClose }, "Close")
+        h("button", { type: "button", className: "react-secondary-button", onClick: (event) => { event.preventDefault(); event.stopPropagation(); onClose(); } }, "Close")
       ),
       h("iframe", {
         title: "Receipt Preview",
@@ -268,7 +282,9 @@ function ReceiptPreviewModal({ order, companyProfile, inventory, onClose }) {
       h("button", {
         type: "button",
         className: "react-primary-button",
-        onClick: () => {
+        onClick: (event) => {
+          event.preventDefault();
+          event.stopPropagation();
           const frame = document.querySelector("iframe[title='Receipt Preview']");
           if (frame && frame.contentWindow) {
             frame.contentWindow.focus();
@@ -277,12 +293,13 @@ function ReceiptPreviewModal({ order, companyProfile, inventory, onClose }) {
         }
       }, "Print")
     )
-  );
+  ));
 }
 
 function ReactRecordsModule({ currentUser, electronAPI, initialData, appDate = new Date() }) {
   const [data, setData] = React.useState(initialData || null);
   const [loading, setLoading] = React.useState(!initialData);
+  const [refreshing, setRefreshing] = React.useState(false);
   const [error, setError] = React.useState(null);
   const [filters, setFilters] = React.useState({ filterType: "all", searchQuery: "", searchAllRecords: false, paymentStatus: "all" });
   const [recordsViewDate, setRecordsViewDate] = React.useState(new Date(appDate));
@@ -290,27 +307,70 @@ function ReactRecordsModule({ currentUser, electronAPI, initialData, appDate = n
   const [receiptOrder, setReceiptOrder] = React.useState(null);
   const [exportPreview, setExportPreview] = React.useState(null);
   const [deletePrepared, setDeletePrepared] = React.useState(null);
+  const [successMessage, setSuccessMessage] = React.useState("");
+  const [page, setPage] = React.useState(0);
+  const hasLoadedRef = React.useRef(Boolean(initialData));
+  const loadRequestRef = React.useRef(0);
+  const serverPaged = Boolean(data && data.recordsPage);
+  const recordsViewDateKey = React.useMemo(() => toDateString(recordsViewDate || new Date()), [recordsViewDate]);
+  const appDateKey = React.useMemo(() => toDateString(appDate || new Date()), [appDate]);
+  const filtersKey = JSON.stringify(filters);
 
-  async function load() {
+  async function load(nextPage = page) {
     if (initialData) {
       setData(initialData);
       setLoading(false);
+      hasLoadedRef.current = true;
       return;
     }
-    setLoading(true);
+    const requestId = ++loadRequestRef.current;
+    if (hasLoadedRef.current) setRefreshing(true);
+    else setLoading(true);
     setError(null);
     try {
-      setData(await loadRecordsData(electronAPI));
+      const nextData = await loadRecordsData(electronAPI, {
+        page: nextPage,
+        pageSize: RECORDS_PAGE_SIZE,
+        recordsViewDate: recordsViewDateKey,
+        appDate: appDateKey,
+        filters
+      });
+      if (requestId !== loadRequestRef.current) return;
+      console.info(`[LOADER] Records React state update requested ${recordsDataCountSummary(nextData)}`);
+      setData(nextData);
+      hasLoadedRef.current = true;
     } catch (err) {
-      setError(err.message || "Unable to load records.");
+      if (requestId === loadRequestRef.current) setError(err.message || "Unable to load records.");
     } finally {
-      setLoading(false);
+      if (requestId === loadRequestRef.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }
 
   React.useEffect(() => {
-    load();
-  }, []);
+    load(page);
+  }, [page, recordsViewDateKey, appDateKey, filtersKey]);
+
+  React.useEffect(() => {
+    if (!data) return;
+    console.info(`[LOADER] Records React state received ${recordsDataCountSummary(data)}`);
+  }, [data]);
+
+  React.useEffect(() => {
+    if (!selectedId || !data || !Array.isArray(data.orders)) return;
+    const exists = data.orders.some((order) => String(order?.id) === String(selectedId));
+    if (!exists) {
+      setSelectedId(null);
+    }
+  }, [data && data.orders, selectedId]);
+
+  React.useEffect(() => {
+    if (!successMessage) return undefined;
+    const timeout = setTimeout(() => setSuccessMessage(""), 3000);
+    return () => clearTimeout(timeout);
+  }, [successMessage]);
 
   async function persist(nextData) {
     setData(nextData);
@@ -323,17 +383,34 @@ function ReactRecordsModule({ currentUser, electronAPI, initialData, appDate = n
 
   async function applyOrderUpdate(result) {
     if (!result.ok) return;
-    const nextOrders = replaceOrder(data.orders, result.order);
+    if (serverPaged) {
+      const saved = await updateRecordOrder(result.order, result.audit, currentUser, electronAPI);
+      if (!saved || saved.success === false) {
+        setError(saved && saved.error ? saved.error : "Unable to save record update.");
+        return;
+      }
+      const nextOrder = saved.order || result.order;
+      setData((current) => ({
+        ...(current || {}),
+        orders: replaceOrder(Array.isArray(current?.orders) ? current.orders : [], nextOrder)
+      }));
+      setSuccessMessage("Record updated successfully.");
+      return;
+    }
+    const nextOrders = replaceOrder(Array.isArray(data?.orders) ? data.orders : [], result.order);
     const nextData = {
-      ...data,
+      ...(data || {}),
       orders: nextOrders,
-      auditLog: appendAuditLog(data.auditLog, result.audit, currentUser)
+      auditLog: appendAuditLog(data?.auditLog, result.audit, currentUser)
     };
     await persist(nextData);
   }
 
   function handleDelete(id) {
-    const prepared = prepareDeleteRecord(data.orders, id, currentUser);
+    console.info("[DELETE] Removing patient", id);
+    setSuccessMessage("");
+    const orders = Array.isArray(data?.orders) ? data.orders : [];
+    const prepared = prepareDeleteRecord(orders, id, currentUser);
     if (!prepared.ok) {
       setError(prepared.message || "Unable to delete record.");
       return;
@@ -341,32 +418,75 @@ function ReactRecordsModule({ currentUser, electronAPI, initialData, appDate = n
     setDeletePrepared(prepared);
   }
 
-  async function confirmDeleteRecord() {
+  function confirmDeleteRecord() {
     if (!deletePrepared) return;
-    await persist({
-      ...data,
-      orders: deletePrepared.nextOrders,
-      auditLog: appendAuditLog(data.auditLog, deletePrepared.audit, currentUser)
-    });
+    console.info("[DELETE] Updating state", deletePrepared?.record?.id || "");
+    const deletedId = deletePrepared?.record?.id;
+    const deletedName = deletePrepared?.record?.patientName || "Patient record";
     setSelectedId(null);
+    if (receiptOrder && String(receiptOrder?.id) === String(deletedId)) setReceiptOrder(null);
     setDeletePrepared(null);
+    setSuccessMessage(`${deletedName} deleted successfully.`);
+    if (serverPaged) {
+      deleteRecordOrder(deletedId, deletePrepared?.audit, currentUser, electronAPI)
+        .then((result) => {
+          if (!result || result.success === false) {
+            setSuccessMessage("");
+            setError(result && result.error ? result.error : "Unable to delete record.");
+            return;
+          }
+          setData((current) => ({
+            ...(current || {}),
+            orders: (Array.isArray(current?.orders) ? current.orders : []).filter((order) => String(order?.id) !== String(deletedId)),
+            total: Math.max(0, Number(current?.total || 0) - 1)
+          }));
+        })
+        .catch((err) => {
+          setSuccessMessage("");
+          setError(err.message || "Unable to delete record.");
+        });
+      console.info("[DELETE] State updated successfully", deletedId || "");
+      return;
+    }
+    persist({
+      ...(data || {}),
+      orders: deletePrepared?.nextOrders || [],
+      auditLog: appendAuditLog(data?.auditLog, deletePrepared?.audit, currentUser)
+    });
+    console.info("[DELETE] State updated successfully", deletedId || "");
   }
 
-  if (loading) return h(AssemblyLoader, { className: "react-records", panels: 7 });
-  if (error) return h("section", { className: "react-placeholder-view" }, h("h2", null, "Patient Records"), h("p", null, error), h("button", { type: "button", className: "react-secondary-button", onClick: () => setError(null) }, "Dismiss"));
+  if (loading && !data) return h(AssemblyLoader, { className: "react-records", panels: 7 });
+  if (error && !data) return h("section", { className: "react-placeholder-view" }, h("h2", null, "Patient Records"), h("p", null, error), h("button", { type: "button", className: "react-secondary-button", onClick: () => setError(null) }, "Dismiss"));
 
   const user = currentUser || { fullName: "React Shell User", role: "Staff" };
   const canExport = Boolean(user && user.role);
-  const summary = calculateRecordSummary(data.orders, appDate);
-  const filteredRecords = addRowNumbers(filterOrders(data.orders, filters, recordsViewDate));
-  const selectedOrder = selectedId ? (data.orders || []).find((order) => String(order.id) === String(selectedId)) : null;
+  const safeData = data || {};
+  const orders = Array.isArray(safeData.orders) ? safeData.orders : [];
+  const summary = safeData.summary || calculateRecordSummary(orders, appDate);
+  const filteredRecords = serverPaged ? addRowNumbers(orders) : addRowNumbers(filterOrders(orders, filters, recordsViewDate));
+  const totalRecords = serverPaged ? Number(safeData.total || filteredRecords.length) : filteredRecords.length;
+  console.info(`[LOADER] Records post-load filter sourceRows=${orders.length} displayedRows=${filteredRecords.length} total=${totalRecords} serverPaged=${serverPaged} filters=${filtersKey}`);
+  const totalPages = serverPaged ? Math.max(1, Number(safeData.totalPages || 1)) : 1;
+  const safePage = serverPaged ? Math.min(page, totalPages - 1) : 0;
+  const selectedOrder = selectedId ? orders.find((order) => String(order?.id) === String(selectedId)) : null;
 
   function exportRows() {
-    return filteredRecords.length ? filteredRecords : filterOrders(data.orders, filters, recordsViewDate);
+    return filteredRecords.length ? filteredRecords : filterOrders(orders, filters, recordsViewDate);
   }
 
   function exportName(prefix, ext) {
-    return `${prefix}_${filters.searchAllRecords ? "all" : toDateString(recordsViewDate)}.${ext}`;
+    return `${prefix}_${filters?.searchAllRecords ? "all" : toDateString(recordsViewDate)}.${ext}`;
+  }
+
+  function patchFilters(patch) {
+    setPage(0);
+    setFilters((previous) => ({ ...previous, ...patch }));
+  }
+
+  function changeRecordsDate(nextDate) {
+    setPage(0);
+    setRecordsViewDate(nextDate);
   }
 
   return h("section", { className: "react-records" },
@@ -377,11 +497,12 @@ function ReactRecordsModule({ currentUser, electronAPI, initialData, appDate = n
           type: "date",
           value: toDateString(recordsViewDate),
           onChange: (event) => {
-            setRecordsViewDate(new Date(event.target.value));
-            setFilters((previous) => ({ ...previous, filterType: "date", date: event.target.value, searchAllRecords: false }));
+            changeRecordsDate(new Date(event.target.value));
+            patchFilters({ filterType: "date", date: event.target.value, searchAllRecords: false });
           }
         })),
-        h("button", { type: "button", className: "react-secondary-button", onClick: load }, "Refresh"),
+        refreshing ? h("span", { className: "module-muted", role: "status" }, "Updating...") : null,
+        h("button", { type: "button", className: "react-secondary-button", onClick: () => load(page), disabled: refreshing }, "Refresh"),
         h("button", { type: "button", className: "react-secondary-button", disabled: !canExport, onClick: () => {
           if (!canExport) return;
           downloadTextFile(exportName("patient_records", "csv"), buildExportCsv(exportRows()));
@@ -396,6 +517,8 @@ function ReactRecordsModule({ currentUser, electronAPI, initialData, appDate = n
         } }, "Excel")
       )
     ),
+    error ? h("div", { className: "module-error" }, error) : null,
+    successMessage ? h("div", { className: "module-success", role: "status" }, successMessage) : null,
     h("div", { className: "records-stat-grid" },
       h(StatCard, { label: "Patient Records", value: `${summary.monthlyRecords} / ${summary.yearlyRecords}`, subtext: "This month / This year" }),
       h(StatCard, { label: "Records Today", value: String(summary.todaysRecords), subtext: "New records for today" }),
@@ -404,45 +527,53 @@ function ReactRecordsModule({ currentUser, electronAPI, initialData, appDate = n
     h(RecordsFilters, {
       filters,
       recordsViewDate,
-      onFiltersChange: (patch) => setFilters((previous) => ({ ...previous, ...patch })),
-      onDateChange: setRecordsViewDate,
-      onClear: () => setFilters({ filterType: "all", searchQuery: "", searchAllRecords: false, paymentStatus: "all" })
+      onFiltersChange: patchFilters,
+      onDateChange: changeRecordsDate,
+      onClear: () => {
+        setPage(0);
+        setFilters({ filterType: "all", searchQuery: "", searchAllRecords: false, paymentStatus: "all" });
+      }
     }),
     h("section", { className: "records-panel" },
       h("div", { className: "records-modal-header" },
-        h("h3", null, `Daily Log (${filteredRecords.length} record${filteredRecords.length === 1 ? "" : "s"})`),
+        h("h3", null, `Daily Log (${totalRecords} record${totalRecords === 1 ? "" : "s"})`),
         h("button", { type: "button", className: "react-secondary-button", disabled: filteredRecords.length === 0 || filters.searchAllRecords, onClick: () => {
           const printView = filteredRecords;
           const popup = window.open("", "_blank");
           if (!popup) return;
-          popup.document.write(`<html><body><h1>Patient Records</h1><p>Records for: ${filters.searchAllRecords ? "All Records" : recordsViewDate.toLocaleDateString("en-CA")}</p><table>${printView.map((order) => `<tr><td>${order.patientName}</td><td>${order.pid}</td><td>${formatCurrency(order.total)}</td><td>${order.status}</td></tr>`).join("")}</table></body></html>`);
+          popup.document.write(`<html><body><h1>Patient Records</h1><p>Records for: ${filters?.searchAllRecords ? "All Records" : recordsViewDate.toLocaleDateString("en-CA")}</p><table>${printView.filter(Boolean).map((order) => `<tr><td>${order?.patientName || ""}</td><td>${order?.pid || ""}</td><td>${formatCurrency(order?.total || 0)}</td><td>${order?.status || ""}</td></tr>`).join("")}</table></body></html>`);
           popup.document.close();
           popup.print();
         } }, "Print Daily Record")
       ),
       filteredRecords.length === 0
         ? h("div", { className: "records-empty" }, "No records found for the selected filter.")
-        : h("div", { className: "records-list" }, filteredRecords.map((order) => h(RecordCard, { key: `${order.id}-${order.displayLabel}`, order, onOpen: setSelectedId })))
+        : h("div", { className: "records-list" }, filteredRecords.filter(Boolean).map((order, index) => h(RecordCard, { key: `${order?.id || "record"}-${order?.displayLabel || index}`, order, onOpen: setSelectedId }))),
+      serverPaged && totalPages > 1 ? h("div", { className: "module-actions end" },
+        h("button", { type: "button", className: "react-secondary-button", disabled: safePage === 0, onClick: () => setPage((current) => Math.max(0, current - 1)) }, "Previous"),
+        h("span", null, `Page ${safePage + 1} of ${totalPages}`),
+        h("button", { type: "button", className: "react-secondary-button", disabled: safePage >= totalPages - 1, onClick: () => setPage((current) => current + 1) }, "Next")
+      ) : null
     ),
     deletePrepared ? h(DeleteRecordModal, { prepared: deletePrepared, onCancel: () => setDeletePrepared(null), onConfirm: confirmDeleteRecord }) : null,
     h(RecordDetailModal, {
       order: selectedOrder,
-      companyProfile: data.companyProfile,
-      inventory: data.inventory,
+      companyProfile: safeData.companyProfile,
+      inventory: Array.isArray(safeData.inventory) ? safeData.inventory : [],
       currentUser: user,
       onClose: () => setSelectedId(null),
       onDelete: handleDelete,
       onPrintReceipt: setReceiptOrder,
       onPaymentMethodChange: async (id, method) => {
-        const order = data.orders.find((item) => String(item.id) === String(id));
+        const order = orders.find((item) => String(item?.id) === String(id));
         await applyOrderUpdate(preparePaymentMethodUpdate(order, method));
       },
       onSplitChange: async (id, method, value) => {
-        const order = data.orders.find((item) => String(item.id) === String(id));
+        const order = orders.find((item) => String(item?.id) === String(id));
         await applyOrderUpdate(prepareSplitPaymentUpdate(order, method, value));
       },
       onMarkPaid: async (id) => {
-        const order = data.orders.find((item) => String(item.id) === String(id));
+        const order = orders.find((item) => String(item?.id) === String(id));
         const result = prepareMarkFullyPaid(order);
         if (result.ok) {
           await applyOrderUpdate(result);
@@ -452,8 +583,8 @@ function ReactRecordsModule({ currentUser, electronAPI, initialData, appDate = n
     }),
     h(ReceiptPreviewModal, {
       order: receiptOrder,
-      companyProfile: data.companyProfile,
-      inventory: data.inventory,
+      companyProfile: safeData.companyProfile,
+      inventory: Array.isArray(safeData.inventory) ? safeData.inventory : [],
       onClose: () => setReceiptOrder(null)
     }),
     exportPreview ? h(ExportPreviewModal, {

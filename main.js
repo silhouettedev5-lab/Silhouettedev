@@ -1,9 +1,26 @@
 const { app, BrowserWindow, ipcMain, dialog } = require("electron");
 const path = require("path");
 const { fork } = require("child_process");
-const Store = require("electron-store").default;
 const { createStorage } = require("./storage");
 const { createCloudSyncEngine } = require("./src/main/sync/syncEngine");
+
+const startupStartedAt = Date.now();
+
+function perfElapsed() {
+  return Date.now() - startupStartedAt;
+}
+
+function memorySummary() {
+  const memory = process.memoryUsage();
+  return `rss=${Math.round(memory.rss / 1024 / 1024)}MB heap=${Math.round(memory.heapUsed / 1024 / 1024)}MB`;
+}
+
+function logPerf(label, details = "") {
+  const suffix = details ? ` ${details}` : "";
+  console.log(`[PERF] ${label}: ${perfElapsed()}ms ${memorySummary()}${suffix}`);
+}
+
+logPerf("Main process loaded");
 
 app.disableHardwareAcceleration();
 
@@ -12,6 +29,7 @@ let isActuallyQuitting = false;
 
 function createWindow() {
   try {
+    logPerf("BrowserWindow creation started");
     const mainWindow = new BrowserWindow({
       width: 1280,
       height: 1024,
@@ -23,11 +41,33 @@ function createWindow() {
         preload: path.join(__dirname, "preload.js"),
       },
     });
+    logPerf("BrowserWindow created");
 
-    mainWindow.loadFile("index.html");
+    mainWindow.webContents.on("console-message", (event, level, message, line, sourceId) => {
+      if (String(message || "").startsWith("[PERF]")) {
+        console.log(message);
+      }
+    });
+
+    mainWindow.webContents.on("dom-ready", () => logPerf("index.html DOM ready"));
+    mainWindow.webContents.on("did-finish-load", () => logPerf("index.html loaded"));
+    mainWindow.webContents.on("did-stop-loading", () => logPerf("WebContents stopped loading"));
+    mainWindow.webContents.on("paint", () => logPerf("First paint observed"));
+
+    logPerf("index.html loadFile started");
+    mainWindow.loadFile("index.html").then(() => {
+      logPerf("index.html loadFile resolved");
+    }).catch((error) => {
+      console.error("[PERF] index.html loadFile failed:", error && error.message ? error.message : error);
+    });
 
     mainWindow.on('unresponsive', () => {
+      logPerf("Renderer became unresponsive");
       console.error('[WINDOW] Renderer is unresponsive');
+    });
+
+    mainWindow.on('responsive', () => {
+      logPerf("Renderer became responsive");
     });
 
     mainWindow.on('close', (event) => {
@@ -44,8 +84,17 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
+  logPerf("Electron ready");
   createWindow();
-  getCloudSyncEngine().start();
+  const autoCloseMs = Number(process.env.SILHOUETTE_PERF_AUTOCLOSE_MS || 0);
+  if (Number.isFinite(autoCloseMs) && autoCloseMs > 0) {
+    setTimeout(() => {
+      logPerf("Perf autoclose requested");
+      isActuallyQuitting = true;
+      if (cloudSyncEngine) cloudSyncEngine.stop();
+      app.quit();
+    }, autoCloseMs).unref();
+  }
 });
 
 app.on("window-all-closed", () => {
@@ -54,26 +103,25 @@ app.on("window-all-closed", () => {
   }
 });
 
-// ----------------------------
-//   ELECTRON STORE INSTANCE
-// ----------------------------
-const store = new Store();
-
-// Get the actual data file path used by electron-store
-const appDataFilePath = store.path;
+function getLegacyFilePath() {
+  return path.join(app.getPath("userData"), "config.json");
+}
 
 let storage = null;
 function getStorage() {
   if (!storage) {
+    logPerf("Main storage adapter creation started");
     storage = createStorage({
       userDataPath: app.getPath("userData"),
-      legacyFilePath: appDataFilePath
+      legacyFilePath: getLegacyFilePath()
     });
+    logPerf("Main storage adapter created");
   }
   return storage;
 }
 
 let cloudSyncEngine = null;
+let cloudSyncStartRequested = false;
 function broadcastSyncStatus(status) {
   BrowserWindow.getAllWindows().forEach((window) => {
     if (window && !window.isDestroyed()) {
@@ -84,14 +132,30 @@ function broadcastSyncStatus(status) {
 
 function getCloudSyncEngine() {
   if (!cloudSyncEngine) {
+    logPerf("Cloud sync engine creation started");
     cloudSyncEngine = createCloudSyncEngine({
       storage: getStorage(),
       userDataPath: app.getPath("userData"),
       logger: console,
       onStatus: broadcastSyncStatus
     });
+    logPerf("Cloud sync engine created");
   }
   return cloudSyncEngine;
+}
+
+function startCloudSyncEngine(reason = "startup") {
+  if (cloudSyncStartRequested) return;
+  cloudSyncStartRequested = true;
+  setTimeout(() => {
+    try {
+      logPerf("Cloud sync engine start requested", `reason=${reason}`);
+      getCloudSyncEngine().start();
+      logPerf("Cloud sync engine start returned", `reason=${reason}`);
+    } catch (error) {
+      console.error("[SYNC] Failed to start cloud sync engine:", error && error.message ? error.message : error);
+    }
+  }, 0).unref();
 }
 
 let saveWorker = null;
@@ -107,10 +171,12 @@ function getSaveWorker() {
   if (saveWorker && !saveWorker.killed) return saveWorker;
 
   const workerPath = path.join(__dirname, "save-worker.js");
+  logPerf("Save worker fork started");
   saveWorker = fork(workerPath, [], {
     env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
     stdio: ["ignore", "pipe", "pipe", "ipc"]
   });
+  logPerf("Save worker fork returned");
 
   if (saveWorker.stdout) saveWorker.stdout.on("data", (chunk) => console.log(`[SAVE-WORKER] ${String(chunk).trim()}`));
   if (saveWorker.stderr) saveWorker.stderr.on("data", (chunk) => console.error(`[SAVE-WORKER] ${String(chunk).trim()}`));
@@ -146,13 +212,234 @@ function loadDataInWorker() {
   return new Promise((resolve, reject) => {
     const worker = getSaveWorker();
     const id = ++saveWorkerRequestId;
+    logPerf("Worker load request sent", `id=${id}`);
     saveWorkerCallbacks.set(id, { resolve, reject });
     worker.send({
       type: "load",
       id,
       paths: {
         userDataPath: app.getPath("userData"),
-        legacyFilePath: appDataFilePath
+        legacyFilePath: getLegacyFilePath()
+      }
+    }, (error) => {
+      if (!error) return;
+      saveWorkerCallbacks.delete(id);
+      reject(error);
+    });
+  });
+}
+
+function loadStartupDataInWorker() {
+  return new Promise((resolve, reject) => {
+    const worker = getSaveWorker();
+    const id = ++saveWorkerRequestId;
+    logPerf("Worker startup load request sent", `id=${id}`);
+    saveWorkerCallbacks.set(id, { resolve, reject });
+    worker.send({
+      type: "load-startup",
+      id,
+      paths: {
+        userDataPath: app.getPath("userData"),
+        legacyFilePath: getLegacyFilePath()
+      }
+    }, (error) => {
+      if (!error) return;
+      saveWorkerCallbacks.delete(id);
+      reject(error);
+    });
+  });
+}
+
+function loadAuditPageInWorker(options) {
+  return new Promise((resolve, reject) => {
+    const worker = getSaveWorker();
+    const id = ++saveWorkerRequestId;
+    logPerf("Worker audit page request sent", `id=${id}`);
+    saveWorkerCallbacks.set(id, { resolve, reject });
+    worker.send({
+      type: "load-audit-page",
+      id,
+      options: options || {},
+      paths: {
+        userDataPath: app.getPath("userData"),
+        legacyFilePath: getLegacyFilePath()
+      }
+    }, (error) => {
+      if (!error) return;
+      saveWorkerCallbacks.delete(id);
+      reject(error);
+    });
+  });
+}
+
+function loadDashboardDataInWorker(options) {
+  return new Promise((resolve, reject) => {
+    const worker = getSaveWorker();
+    const id = ++saveWorkerRequestId;
+    logPerf("Worker dashboard data request sent", `id=${id}`);
+    saveWorkerCallbacks.set(id, { resolve, reject });
+    worker.send({
+      type: "load-dashboard",
+      id,
+      options: options || {},
+      paths: {
+        userDataPath: app.getPath("userData"),
+        legacyFilePath: getLegacyFilePath()
+      }
+    }, (error) => {
+      if (!error) return;
+      saveWorkerCallbacks.delete(id);
+      reject(error);
+    });
+  });
+}
+
+function loadModuleDataInWorker(moduleName, options) {
+  return new Promise((resolve, reject) => {
+    const worker = getSaveWorker();
+    const id = ++saveWorkerRequestId;
+    logPerf("Worker module data request sent", `id=${id} module=${moduleName || ""}`);
+    saveWorkerCallbacks.set(id, { resolve, reject });
+    worker.send({
+      type: "load-module-data",
+      id,
+      moduleName: moduleName || "",
+      options: options || {},
+      paths: {
+        userDataPath: app.getPath("userData"),
+        legacyFilePath: getLegacyFilePath()
+      }
+    }, (error) => {
+      if (!error) return;
+      saveWorkerCallbacks.delete(id);
+      reject(error);
+    });
+  });
+}
+
+function loadRecordsPageInWorker(options) {
+  return new Promise((resolve, reject) => {
+    const worker = getSaveWorker();
+    const id = ++saveWorkerRequestId;
+    logPerf("Worker records page request sent", `id=${id}`);
+    saveWorkerCallbacks.set(id, { resolve, reject });
+    worker.send({
+      type: "load-records-page",
+      id,
+      options: options || {},
+      paths: {
+        userDataPath: app.getPath("userData"),
+        legacyFilePath: getLegacyFilePath()
+      }
+    }, (error) => {
+      if (!error) return;
+      saveWorkerCallbacks.delete(id);
+      reject(error);
+    });
+  });
+}
+
+function searchPatientsInWorker(query, options) {
+  return new Promise((resolve, reject) => {
+    const worker = getSaveWorker();
+    const id = ++saveWorkerRequestId;
+    logPerf("Worker patient search request sent", `id=${id}`);
+    saveWorkerCallbacks.set(id, { resolve, reject });
+    worker.send({
+      type: "search-patients",
+      id,
+      query: query || "",
+      options: options || {},
+      paths: {
+        userDataPath: app.getPath("userData"),
+        legacyFilePath: getLegacyFilePath()
+      }
+    }, (error) => {
+      if (!error) return;
+      saveWorkerCallbacks.delete(id);
+      reject(error);
+    });
+  });
+}
+
+function updateRecordOrderInWorker(payload) {
+  return new Promise((resolve, reject) => {
+    const worker = getSaveWorker();
+    const id = ++saveWorkerRequestId;
+    logPerf("Worker update record request sent", `id=${id}`);
+    saveWorkerCallbacks.set(id, { resolve, reject });
+    worker.send({
+      type: "update-record-order",
+      id,
+      payload: payload || {},
+      paths: {
+        userDataPath: app.getPath("userData"),
+        legacyFilePath: getLegacyFilePath()
+      }
+    }, (error) => {
+      if (!error) return;
+      saveWorkerCallbacks.delete(id);
+      reject(error);
+    });
+  });
+}
+
+function deleteRecordOrderInWorker(payload) {
+  return new Promise((resolve, reject) => {
+    const worker = getSaveWorker();
+    const id = ++saveWorkerRequestId;
+    logPerf("Worker delete record request sent", `id=${id}`);
+    saveWorkerCallbacks.set(id, { resolve, reject });
+    worker.send({
+      type: "delete-record-order",
+      id,
+      payload: payload || {},
+      paths: {
+        userDataPath: app.getPath("userData"),
+        legacyFilePath: getLegacyFilePath()
+      }
+    }, (error) => {
+      if (!error) return;
+      saveWorkerCallbacks.delete(id);
+      reject(error);
+    });
+  });
+}
+
+function loadAnalysisDataInWorker() {
+  return new Promise((resolve, reject) => {
+    const worker = getSaveWorker();
+    const id = ++saveWorkerRequestId;
+    logPerf("Worker analysis data request sent", `id=${id}`);
+    saveWorkerCallbacks.set(id, { resolve, reject });
+    worker.send({
+      type: "load-analysis-data",
+      id,
+      paths: {
+        userDataPath: app.getPath("userData"),
+        legacyFilePath: getLegacyFilePath()
+      }
+    }, (error) => {
+      if (!error) return;
+      saveWorkerCallbacks.delete(id);
+      reject(error);
+    });
+  });
+}
+
+function createUserAccountInWorker(payload) {
+  return new Promise((resolve, reject) => {
+    const worker = getSaveWorker();
+    const id = ++saveWorkerRequestId;
+    logPerf("Worker create user request sent", `id=${id}`);
+    saveWorkerCallbacks.set(id, { resolve, reject });
+    worker.send({
+      type: "create-user-account",
+      id,
+      payload: payload || {},
+      paths: {
+        userDataPath: app.getPath("userData"),
+        legacyFilePath: getLegacyFilePath()
       }
     }, (error) => {
       if (!error) return;
@@ -173,7 +460,7 @@ function saveDataInWorker(data, reason) {
       reason: reason || "save",
       paths: {
         userDataPath: app.getPath("userData"),
-        legacyFilePath: appDataFilePath
+        legacyFilePath: getLegacyFilePath()
       }
     }, (error) => {
       if (!error) return;
@@ -249,17 +536,167 @@ async function flushQueuedSaveBeforeLoad() {
 // ----------------------------
 //   LOAD DATA (SAFE)
 // ----------------------------
+ipcMain.handle("load-startup-data", async () => {
+  try {
+    const startedAt = Date.now();
+    logPerf("ipc load-startup-data started");
+    await flushQueuedSaveBeforeLoad();
+    const data = await loadStartupDataInWorker();
+    console.log(`[LOAD] Startup data loaded from storage worker in ${Date.now() - startedAt}ms`);
+    logPerf("ipc load-startup-data completed", startupDataSummary(data));
+    return data || {};
+  } catch (error) {
+    console.error("[LOAD] Startup data worker failed:", error);
+    return { users: [], companyProfile: {}, counts: {}, startupOnly: true };
+  }
+});
+
 ipcMain.handle("load-data", async () => {
   try {
+    const startedAt = Date.now();
+    logPerf("ipc load-data started");
     await flushQueuedSaveBeforeLoad();
     const data = await loadDataInWorker();
-    console.log('[LOAD] Data successfully loaded from storage worker');
+    console.log(`[LOAD] Data successfully loaded from storage worker in ${Date.now() - startedAt}ms`);
+    logPerf("ipc load-data completed", startupDataSummary(data));
     return data || {};
   } catch (error) {
     console.error("[LOAD] Data worker failed, resetting:", error);
     return {};
   }
 });
+
+ipcMain.handle("load-audit-page", async (event, options) => {
+  try {
+    const startedAt = Date.now();
+    logPerf("ipc load-audit-page started");
+    await flushQueuedSaveBeforeLoad();
+    const data = await loadAuditPageInWorker(options || {});
+    logPerf("ipc load-audit-page completed", `duration=${Date.now() - startedAt}ms rows=${Array.isArray(data.auditLog) ? data.auditLog.length : 0} total=${data.total || 0}`);
+    return data || {};
+  } catch (error) {
+    console.error("[LOAD] Audit page worker failed:", error);
+    return { auditLog: [], page: 0, pageSize: 10, total: 0, totalPages: 1, stats: { totalLogs: 0, uniqueUsers: 0, uniqueActions: 0, users: [], actions: [] } };
+  }
+});
+
+ipcMain.handle("load-dashboard-data", async (event, options) => {
+  try {
+    const startedAt = Date.now();
+    logPerf("ipc load-dashboard-data started");
+    await flushQueuedSaveBeforeLoad();
+    const data = await loadDashboardDataInWorker(options || {});
+    logPerf("ipc load-dashboard-data completed", `duration=${Date.now() - startedAt}ms orders=${Array.isArray(data.orders) ? data.orders.length : 0} inventory=${Array.isArray(data.inventory) ? data.inventory.length : 0}`);
+    return data || {};
+  } catch (error) {
+    console.error("[LOAD] Dashboard data worker failed:", error);
+    return { users: [], prList: [], inventory: [], drafts: [], orders: [], auditLog: [], expenses: [], companyProfile: {}, dashboardOnly: true };
+  }
+});
+
+ipcMain.handle("load-module-data", async (event, moduleName, options) => {
+  try {
+    const startedAt = Date.now();
+    logPerf("ipc load-module-data started", `module=${moduleName || ""}`);
+    await flushQueuedSaveBeforeLoad();
+    const data = await loadModuleDataInWorker(moduleName || "", options || {});
+    logPerf("ipc load-module-data completed", `module=${moduleName || ""} duration=${Date.now() - startedAt}ms ${startupDataSummary(data)}`);
+    return data || {};
+  } catch (error) {
+    console.error("[LOAD] Module data worker failed:", error);
+    return { users: [], prList: [], inventory: [], drafts: [], orders: [], expenses: [], auditLog: [], companyProfile: {}, moduleData: true, moduleName: moduleName || "" };
+  }
+});
+
+ipcMain.handle("load-records-page", async (event, options) => {
+  try {
+    const startedAt = Date.now();
+    logPerf("ipc load-records-page started");
+    await flushQueuedSaveBeforeLoad();
+    const data = await loadRecordsPageInWorker(options || {});
+    logPerf("ipc load-records-page completed", `duration=${Date.now() - startedAt}ms orders=${Array.isArray(data.orders) ? data.orders.length : 0} total=${data.total || 0}`);
+    return data || {};
+  } catch (error) {
+    console.error("[LOAD] Records page worker failed:", error);
+    return { users: [], prList: [], inventory: [], drafts: [], orders: [], auditLog: [], companyProfile: {}, recordsPage: true, page: 0, pageSize: 50, total: 0, totalPages: 1 };
+  }
+});
+
+ipcMain.handle("search-patients", async (event, query, options) => {
+  try {
+    const startedAt = Date.now();
+    logPerf("ipc search-patients started");
+    const data = await searchPatientsInWorker(query || "", options || {});
+    logPerf("ipc search-patients completed", `duration=${Date.now() - startedAt}ms rows=${Array.isArray(data) ? data.length : 0}`);
+    return Array.isArray(data) ? data : [];
+  } catch (error) {
+    console.error("[LOAD] Patient search worker failed:", error);
+    return [];
+  }
+});
+
+ipcMain.handle("update-record-order", async (event, payload) => {
+  try {
+    const result = await updateRecordOrderInWorker(payload || {});
+    if (result && result.success === false) return result;
+    getCloudSyncEngine().requestSync(0);
+    return result || { success: true };
+  } catch (error) {
+    console.error("[SAVE] Update record worker failed:", error);
+    return { success: false, error: error.message };
+  }
+});
+
+ipcMain.handle("delete-record-order", async (event, payload) => {
+  try {
+    const result = await deleteRecordOrderInWorker(payload || {});
+    if (result && result.success === false) return result;
+    getCloudSyncEngine().requestSync(0);
+    return result || { success: true };
+  } catch (error) {
+    console.error("[SAVE] Delete record worker failed:", error);
+    return { success: false, error: error.message };
+  }
+});
+
+ipcMain.handle("load-analysis-data", async () => {
+  try {
+    const startedAt = Date.now();
+    logPerf("ipc load-analysis-data started");
+    await flushQueuedSaveBeforeLoad();
+    const data = await loadAnalysisDataInWorker();
+    logPerf("ipc load-analysis-data completed", `duration=${Date.now() - startedAt}ms orders=${Array.isArray(data.orders) ? data.orders.length : 0} auditLog=${Array.isArray(data.auditLog) ? data.auditLog.length : 0}`);
+    return data || {};
+  } catch (error) {
+    console.error("[LOAD] Analysis data worker failed:", error);
+    return { users: [], prList: [], inventory: [], drafts: [], orders: [], expenses: [], auditLog: [], companyProfile: {}, analysisOnly: true };
+  }
+});
+
+ipcMain.handle("create-user-account", async (event, payload) => {
+  try {
+    const result = await createUserAccountInWorker(payload || {});
+    if (result && result.success === false) return result;
+    getCloudSyncEngine().requestSync(0);
+    return result || { success: true };
+  } catch (error) {
+    console.error("[SAVE] Create user worker failed:", error);
+    return { success: false, error: error.message };
+  }
+});
+
+function startupDataSummary(data = {}) {
+  const counts = {
+    users: Array.isArray(data.users) ? data.users.length : 0,
+    prList: Array.isArray(data.prList) ? data.prList.length : 0,
+    inventory: Array.isArray(data.inventory) ? data.inventory.length : 0,
+    orders: Array.isArray(data.orders) ? data.orders.length : 0,
+    auditLog: Array.isArray(data.auditLog) ? data.auditLog.length : 0,
+    drafts: Array.isArray(data.drafts) ? data.drafts.length : 0,
+    expenses: Array.isArray(data.expenses) ? data.expenses.length : 0
+  };
+  return Object.entries(counts).map(([key, value]) => `${key}=${value}`).join(" ");
+}
 
 // ----------------------------
 //   SAVE DATA (QUEUED + NON-BLOCKING)
@@ -292,6 +729,11 @@ ipcMain.on("save-data-sync", (event, data) => {
 ipcMain.on("confirm-shutdown", () => {
   isActuallyQuitting = true;
   app.quit();
+});
+
+ipcMain.on("startup-ui-ready", () => {
+  logPerf("Renderer startup UI ready");
+  startCloudSyncEngine("renderer-first-visible-ui");
 });
 
 // ----------------------------

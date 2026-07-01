@@ -1,0 +1,156 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const test = require("node:test");
+const {
+  addSpecialistService,
+  appendClinicalRecordAndRemoveDraft,
+  buildClinicalOrderFromBilling,
+  createClinicalSpecialist,
+  deleteClinicalSpecialist,
+  deleteSpecialistService,
+  ensureClinicalDataShape,
+  updateSpecialistService
+} = require("../../src/renderer/clinical-services/clinicalLogic");
+const { CLINICAL_REFERRAL_SOURCES } = require("../../src/renderer/clinical-services/clinicalConfig");
+
+function billingDataFor(serviceName, price, referralSource) {
+  return {
+    patientName: "Jane Patient",
+    pid: "P1001",
+    contact: "08000000000",
+    staffName: "Front Desk",
+    selectedServices: [{ id: serviceName.toLowerCase(), name: serviceName, category: "Clinical Services", price, originalPrice: price }],
+    discount: 0,
+    total: price,
+    paymentMethod: "cash",
+    paymentStatus: "full",
+    amountPaid: price,
+    balance: 0,
+    splitPayments: { cash: 0, pos: 0, transfer: 0 },
+    referralSource
+  };
+}
+
+test("Clinical Services seeds Dr. Ngabae without normal billing records", () => {
+  const data = ensureClinicalDataShape({ orders: [{ id: "normal-order" }] });
+  assert.equal(data.specialists[0].id, "dr-ngabae");
+  assert.equal(data.specialists[0].name, "Dr. Ngabae");
+  assert.deepEqual(data.records, []);
+  assert.equal(Object.prototype.hasOwnProperty.call(data, "orders"), false);
+});
+
+test("Dr. Ngabae commission rules calculate independently by referral source", () => {
+  const data = ensureClinicalDataShape({});
+  const specialist = data.specialists[0];
+  const doctorOrder = buildClinicalOrderFromBilling({
+    billingData: billingDataFor("Consultation", 35000, CLINICAL_REFERRAL_SOURCES.DOCTOR),
+    specialist,
+    records: [],
+    now: new Date("2026-07-01T09:00:00")
+  });
+  const companyOrder = buildClinicalOrderFromBilling({
+    billingData: billingDataFor("Echo", 50000, CLINICAL_REFERRAL_SOURCES.COMPANY),
+    specialist,
+    records: [doctorOrder],
+    now: new Date("2026-07-01T10:00:00")
+  });
+  const ecgOrder = buildClinicalOrderFromBilling({
+    billingData: billingDataFor("ECG", 10000, CLINICAL_REFERRAL_SOURCES.COMPANY),
+    specialist,
+    records: [doctorOrder, companyOrder],
+    now: new Date("2026-07-01T11:00:00")
+  });
+
+  assert.equal(doctorOrder.doctorCommission, 30000);
+  assert.equal(doctorOrder.companyProfit, 5000);
+  assert.equal(companyOrder.doctorCommission, 20000);
+  assert.equal(companyOrder.companyProfit, 30000);
+  assert.equal(ecgOrder.doctorCommission, 2500);
+  assert.equal(ecgOrder.companyProfit, 7500);
+  assert.equal(ecgOrder.receiptNumber, "CS-20260701-0003");
+});
+
+test("Appending a clinical order only updates clinical records and drafts", () => {
+  const data = ensureClinicalDataShape({
+    drafts: [{ specialistId: "dr-ngabae", pid: "P1001", patientName: "Jane Patient" }],
+    records: []
+  });
+  const specialist = data.specialists[0];
+  const order = buildClinicalOrderFromBilling({
+    billingData: billingDataFor("ECG", 10000, CLINICAL_REFERRAL_SOURCES.DOCTOR),
+    specialist,
+    records: [],
+    now: new Date("2026-07-01T12:00:00")
+  });
+  const next = appendClinicalRecordAndRemoveDraft(data, order);
+
+  assert.equal(next.records.length, 1);
+  assert.equal(next.records[0].module, "clinical-services");
+  assert.equal(next.drafts.length, 0);
+  assert.equal(Object.prototype.hasOwnProperty.call(next, "orders"), false);
+});
+
+test("users can add specialists through configuration data", () => {
+  const result = createClinicalSpecialist(ensureClinicalDataShape({}), {
+    name: "Dr. Ada",
+    status: "Active"
+  });
+
+  assert.equal(result.ok, true);
+  assert.equal(result.specialist.id, "dr-ada");
+  assert.equal(result.data.specialists.some((specialist) => specialist.name === "Dr. Ada"), true);
+  assert.deepEqual(result.specialist.services, []);
+});
+
+test("users can add edit and delete specialist services and prices", () => {
+  const created = createClinicalSpecialist(ensureClinicalDataShape({}), { name: "Dr. Price" });
+  const specialistId = created.specialist.id;
+  const added = addSpecialistService(created.data, specialistId, {
+    name: "Review",
+    category: "Clinic",
+    price: 12000
+  });
+  const edited = updateSpecialistService(added.data, specialistId, added.service.id, {
+    name: "Follow Up Review",
+    price: 15000
+  });
+  const removed = deleteSpecialistService(edited.data, specialistId, edited.service.id);
+
+  assert.equal(added.ok, true);
+  assert.equal(added.service.price, 12000);
+  assert.equal(edited.ok, true);
+  assert.equal(edited.service.name, "Follow Up Review");
+  assert.equal(edited.service.price, 15000);
+  assert.equal(removed.ok, true);
+  assert.equal(removed.data.specialists.find((specialist) => specialist.id === specialistId).services.length, 0);
+});
+
+test("users can delete specialists with their clinical records and drafts", () => {
+  const created = createClinicalSpecialist(ensureClinicalDataShape({}), { name: "Dr. Delete" });
+  const specialistId = created.specialist.id;
+  const data = {
+    ...created.data,
+    records: [{ id: "record-1", specialistId }, { id: "record-2", specialistId: "dr-ngabae" }],
+    drafts: [{ pid: "P1", specialistId }, { pid: "P2", specialistId: "dr-ngabae" }]
+  };
+  const result = deleteClinicalSpecialist(data, specialistId);
+  const shaped = ensureClinicalDataShape(result.data);
+
+  assert.equal(result.ok, true);
+  assert.equal(shaped.specialists.some((specialist) => specialist.id === specialistId), false);
+  assert.equal(shaped.records.some((record) => record.specialistId === specialistId), false);
+  assert.equal(shaped.drafts.some((draft) => draft.specialistId === specialistId), false);
+  assert.equal(shaped.records.length, 1);
+  assert.equal(shaped.drafts.length, 1);
+  assert.equal(shaped.deletedSpecialistIds.includes(specialistId), true);
+});
+
+test("deleting seeded Dr. Ngabae prevents reseeding from the deletion marker", () => {
+  const result = deleteClinicalSpecialist(ensureClinicalDataShape({}), "dr-ngabae");
+  const shaped = ensureClinicalDataShape(result.data);
+
+  assert.equal(result.ok, true);
+  assert.equal(shaped.specialists.some((specialist) => specialist.id === "dr-ngabae"), false);
+  assert.equal(shaped.deletedSpecialistIds.includes("dr-ngabae"), true);
+});

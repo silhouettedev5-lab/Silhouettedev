@@ -14,12 +14,19 @@ function normalizeData(data = {}) {
     orders: data.orders || [],
     expenses: data.expenses || [],
     auditLog: data.auditLog || [],
-    companyProfile: data.companyProfile || {}
+    companyProfile: data.companyProfile || {},
+    moduleData: data.moduleData === true,
+    moduleName: data.moduleName || "expenses",
+    moduleKeys: data.moduleKeys || ["users", "expenses", "orders", "companyProfile"]
   };
 }
 
 async function loadExpenseData(electronAPI) {
-  return normalizeData(await getElectronAPI(electronAPI).loadData());
+  const api = getElectronAPI(electronAPI);
+  const data = typeof api.loadModuleData === "function"
+    ? await api.loadModuleData("expenses")
+    : await api.loadData();
+  return normalizeData(data);
 }
 
 async function saveExpenseData(data, electronAPI) {

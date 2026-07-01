@@ -7,10 +7,23 @@ function getElectronAPI(electronAPI = globalThis.window && globalThis.window.ele
   return electronAPI;
 }
 
-async function loadDashboardData(electronAPI) {
+function loaderCountSummary(data = {}) {
+  return [
+    `orders=${Array.isArray(data.orders) ? data.orders.length : 0}`,
+    `inventory=${Array.isArray(data.inventory) ? data.inventory.length : 0}`,
+    `expenses=${Array.isArray(data.expenses) ? data.expenses.length : 0}`,
+    `users=${Array.isArray(data.users) ? data.users.length : 0}`
+  ].join(" ");
+}
+
+async function loadDashboardData(electronAPI, options = {}) {
   const api = getElectronAPI(electronAPI);
-  const data = await api.loadData();
-  return {
+  const loader = typeof api.loadDashboardData === "function" ? "api.loadDashboardData" : "api.loadData fallback";
+  console.info(`[LOADER] Dashboard started loader=${loader}`);
+  const data = typeof api.loadDashboardData === "function"
+    ? await api.loadDashboardData(options)
+    : await api.loadData();
+  const result = {
     users: data.users || [],
     prList: data.prList || [],
     inventory: data.inventory || [],
@@ -20,6 +33,8 @@ async function loadDashboardData(electronAPI) {
     auditLog: data.auditLog || [],
     companyProfile: data.companyProfile || {}
   };
+  console.info(`[LOADER] Dashboard rows returned ${loaderCountSummary(result)}`);
+  return result;
 }
 
 module.exports = {

@@ -3,7 +3,20 @@
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
-const electronPath = require("electron");
+
+function resolveElectronPath() {
+  const expectedPath = path.join(process.cwd(), "node_modules", "electron", "dist", process.platform === "win32" ? "electron.exe" : "electron");
+  try {
+    return require("electron");
+  } catch (error) {
+    if (error && error.code === "MODULE_NOT_FOUND" && fs.existsSync(expectedPath)) {
+      return expectedPath;
+    }
+    throw error;
+  }
+}
+
+const electronPath = resolveElectronPath();
 
 const runtimeFiles = [
   "d3dcompiler_47.dll",

@@ -1,7 +1,10 @@
 "use strict";
 
 function toDateString(value) {
-  return new Date(value).toISOString().split("T")[0];
+  if (value == null || value === "") return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  return date.toISOString().split("T")[0];
 }
 
 function getAppDateString(appDate = new Date()) {
@@ -9,7 +12,11 @@ function getAppDateString(appDate = new Date()) {
 }
 
 function sameDate(order, date) {
-  return toDateString(order.date) === toDateString(date);
+  return Boolean(order) && toDateString(order?.date) === toDateString(date);
+}
+
+function validOrders(orders = []) {
+  return Array.isArray(orders) ? orders.filter(Boolean) : [];
 }
 
 function formatCurrency(amount) {
@@ -22,7 +29,7 @@ function formatCurrency(amount) {
 
 function getTodaysOrders(orders, appDate = new Date()) {
   const todayString = getAppDateString(appDate);
-  return (orders || []).filter((order) => toDateString(order.date) === todayString);
+  return validOrders(orders).filter((order) => toDateString(order?.date) === todayString);
 }
 
 function getTodaysRevenue(orders, appDate = new Date()) {
@@ -34,12 +41,12 @@ function getTodaysDiscounts(orders, appDate = new Date()) {
 }
 
 function getOrderStats(orders) {
-  const list = orders || [];
+  const list = validOrders(orders);
   return {
-    totalRevenue: list.reduce((sum, order) => order.status === "PAID" ? sum + order.total : sum, 0),
-    pendingBalance: list.reduce((sum, order) => order.status === "PENDING" ? sum + order.total : sum, 0),
+    totalRevenue: list.reduce((sum, order) => order?.status === "PAID" ? sum + Number(order?.total || 0) : sum, 0),
+    pendingBalance: list.reduce((sum, order) => order?.status === "PENDING" ? sum + Number(order?.total || 0) : sum, 0),
     totalOrders: list.length,
-    paidOrders: list.filter((order) => order.status === "PAID").length
+    paidOrders: list.filter((order) => order?.status === "PAID").length
   };
 }
 
@@ -49,9 +56,9 @@ function getDashboardCardTotals(orders, appDate = new Date()) {
     todaysRevenue: getTodaysRevenue(orders, appDate),
     todaysPatients: todaysOrders.length,
     todaysDiscounts: getTodaysDiscounts(orders, appDate),
-    todaysFullPayments: todaysOrders.filter((order) => order.status === "PAID").length,
-    todaysOutstanding: todaysOrders.reduce((sum, order) => sum + (order.balance || 0), 0),
-    todaysOutstandingPatients: todaysOrders.filter((order) => order.paymentStatus === "installment" && order.balance > 0).length
+    todaysFullPayments: todaysOrders.filter((order) => order?.status === "PAID").length,
+    todaysOutstanding: todaysOrders.reduce((sum, order) => sum + (order?.balance || 0), 0),
+    todaysOutstandingPatients: todaysOrders.filter((order) => order?.paymentStatus === "installment" && order?.balance > 0).length
   };
 }
 
@@ -64,8 +71,8 @@ function getMonthlyOrders(orders = [], appDate = new Date()) {
   const date = new Date(appDate);
   const month = date.getMonth();
   const year = date.getFullYear();
-  return (orders || []).filter((order) => {
-    const orderDate = new Date(order.date);
+  return validOrders(orders).filter((order) => {
+    const orderDate = new Date(order?.date);
     return !Number.isNaN(orderDate.getTime()) && orderDate.getMonth() === month && orderDate.getFullYear() === year;
   });
 }
@@ -88,7 +95,7 @@ function getExpenseProfitTotals(orders = [], expenses = [], appDate = new Date()
   const todaysExpenses = sumExpenses(getExpensesForDate(expenses, appDate));
   const todaysRevenue = getTodaysRevenue(orders, appDate);
   const monthlyExpenses = sumExpenses(getMonthlyExpenses(expenses, appDate));
-  const monthlyRevenue = getMonthlyOrders(orders, appDate).reduce((sum, order) => sum + Number(order.total || 0), 0);
+  const monthlyRevenue = getMonthlyOrders(orders, appDate).reduce((sum, order) => sum + Number(order?.total || 0), 0);
   return {
     todaysExpenses,
     todaysProfit: todaysRevenue - todaysExpenses,
@@ -111,17 +118,17 @@ function getPaymentStats(orders) {
     totalPending: 0
   };
 
-  (orders || []).forEach((order) => {
-    if (order.paymentStatus === "full") {
+  validOrders(orders).forEach((order) => {
+    if (order?.paymentStatus === "full") {
       stats.fullPaymentRecords++;
-    } else if (order.paymentStatus === "installment") {
+    } else if (order?.paymentStatus === "installment") {
       stats.installmentRecords++;
     }
 
-    if (order.paymentMethod === "split" && order.splitPayments) {
-      const cash = order.splitPayments.cash || 0;
-      const pos = order.splitPayments.pos || 0;
-      const transfer = order.splitPayments.transfer || 0;
+    if (order?.paymentMethod === "split" && order?.splitPayments) {
+      const cash = order.splitPayments?.cash || 0;
+      const pos = order.splitPayments?.pos || 0;
+      const transfer = order.splitPayments?.transfer || 0;
       stats.methodTotals.cash += cash;
       stats.methodTotals.pos += pos;
       stats.methodTotals.transfer += transfer;
@@ -129,16 +136,16 @@ function getPaymentStats(orders) {
         stats.methodTotals.split += (cash + pos + transfer);
       }
     } else {
-      const amount = order.amountPaid || 0;
+      const amount = order?.amountPaid || 0;
       if (amount > 0) {
-        if (order.paymentMethod === "cash") stats.methodTotals.cash += amount;
-        else if (order.paymentMethod === "pos") stats.methodTotals.pos += amount;
-        else if (order.paymentMethod === "transfer") stats.methodTotals.transfer += amount;
+        if (order?.paymentMethod === "cash") stats.methodTotals.cash += amount;
+        else if (order?.paymentMethod === "pos") stats.methodTotals.pos += amount;
+        else if (order?.paymentMethod === "transfer") stats.methodTotals.transfer += amount;
       }
     }
 
-    stats.totalPaid += order.amountPaid || 0;
-    stats.totalPending += (order.total - (order.amountPaid || 0)) || 0;
+    stats.totalPaid += order?.amountPaid || 0;
+    stats.totalPending += (Number(order?.total || 0) - (order?.amountPaid || 0)) || 0;
   });
 
   return stats;
@@ -148,18 +155,18 @@ function getDailyPaymentSummary(orders, date) {
   const summary = { cash: 0, pos: 0, transfer: 0, total: 0 };
   const dateString = toDateString(date);
 
-  (orders || [])
-    .filter((order) => toDateString(order.date) === dateString && order.amountPaid > 0)
+  validOrders(orders)
+    .filter((order) => toDateString(order?.date) === dateString && order?.amountPaid > 0)
     .forEach((order) => {
-      if (order.paymentMethod === "split" && order.splitPayments) {
-        summary.cash += order.splitPayments.cash || 0;
-        summary.pos += order.splitPayments.pos || 0;
-        summary.transfer += order.splitPayments.transfer || 0;
+      if (order?.paymentMethod === "split" && order?.splitPayments) {
+        summary.cash += order.splitPayments?.cash || 0;
+        summary.pos += order.splitPayments?.pos || 0;
+        summary.transfer += order.splitPayments?.transfer || 0;
       } else {
-        const amount = order.amountPaid || 0;
-        if (order.paymentMethod === "cash") summary.cash += amount;
-        else if (order.paymentMethod === "pos") summary.pos += amount;
-        else if (order.paymentMethod === "transfer") summary.transfer += amount;
+        const amount = order?.amountPaid || 0;
+        if (order?.paymentMethod === "cash") summary.cash += amount;
+        else if (order?.paymentMethod === "pos") summary.pos += amount;
+        else if (order?.paymentMethod === "transfer") summary.transfer += amount;
       }
     });
 
@@ -171,36 +178,36 @@ function getPatientsByPaymentMethod(orders, date, method) {
   const dateString = toDateString(date);
   const patients = [];
 
-  (orders || [])
-    .filter((order) => toDateString(order.date) === dateString && order.amountPaid > 0)
+  validOrders(orders)
+    .filter((order) => toDateString(order?.date) === dateString && order?.amountPaid > 0)
     .forEach((order) => {
       let isPaymentMethod = false;
       let amountPaid = 0;
 
-      if (order.paymentMethod === "split" && order.splitPayments) {
-        if (method === "cash" && order.splitPayments.cash > 0) {
+      if (order?.paymentMethod === "split" && order?.splitPayments) {
+        if (method === "cash" && order.splitPayments?.cash > 0) {
           isPaymentMethod = true;
-          amountPaid = order.splitPayments.cash;
-        } else if (method === "pos" && order.splitPayments.pos > 0) {
+          amountPaid = order.splitPayments?.cash;
+        } else if (method === "pos" && order.splitPayments?.pos > 0) {
           isPaymentMethod = true;
-          amountPaid = order.splitPayments.pos;
-        } else if (method === "transfer" && order.splitPayments.transfer > 0) {
+          amountPaid = order.splitPayments?.pos;
+        } else if (method === "transfer" && order.splitPayments?.transfer > 0) {
           isPaymentMethod = true;
-          amountPaid = order.splitPayments.transfer;
+          amountPaid = order.splitPayments?.transfer;
         }
-      } else if (order.paymentMethod === method) {
+      } else if (order?.paymentMethod === method) {
         isPaymentMethod = true;
-        amountPaid = order.amountPaid || 0;
+        amountPaid = order?.amountPaid || 0;
       }
 
       if (isPaymentMethod) {
         patients.push({
-          name: order.patientName || "Unknown",
-          pid: order.patientId || "N/A",
+          name: order?.patientName || "Unknown",
+          pid: order?.patientId || order?.pid || "N/A",
           amount: amountPaid,
-          time: order.time || "N/A",
-          referredBy: order.referredBy || "Direct",
-          hospital: order.referringHospital || "N/A"
+          time: order?.time || "N/A",
+          referredBy: order?.referredBy || "Direct",
+          hospital: order?.referringHospital || "N/A"
         });
       }
     });
@@ -212,15 +219,15 @@ function getDailyTestSummaryByCategory(orders, inventory, date) {
   const summary = {};
   const dateString = toDateString(date);
 
-  (orders || [])
-    .filter((order) => toDateString(order.date) === dateString)
+  validOrders(orders)
+    .filter((order) => toDateString(order?.date) === dateString)
     .forEach((order) => {
-      const services = order.services || [];
+      const services = Array.isArray(order?.services) ? order.services : [];
       const subtotalK = Math.round(services.reduce((sum, service) => {
         const price = service && typeof service === "object" ? (service.price || 0) : 0;
         return sum + Math.round(price * 100);
       }, 0));
-      const discountK = Math.round((order.discount || 0) * 100);
+      const discountK = Math.round((order?.discount || 0) * 100);
       const discountRatio = (subtotalK > 0 && discountK > 0) ? (discountK / subtotalK) : 0;
 
       services.forEach((service) => {
@@ -230,7 +237,7 @@ function getDailyTestSummaryByCategory(orders, inventory, date) {
         if (service && typeof service === "object") {
           originalPrice = service.price || 0;
         } else if (typeof service === "string") {
-          const inv = (inventory || []).find((item) => item.name === service);
+          const inv = (inventory || []).find((item) => item?.name === service);
           originalPrice = inv ? (inv.price || 0) : 0;
         }
 
@@ -254,62 +261,62 @@ function getDailyTestSummaryByCategory(orders, inventory, date) {
 
 function getTodaysRevenuePatients(orders, appDate = new Date()) {
   const todayString = getAppDateString(appDate);
-  return (orders || [])
-    .filter((order) => toDateString(order.date) === todayString && order.total > 0)
+  return validOrders(orders)
+    .filter((order) => toDateString(order?.date) === todayString && order?.total > 0)
     .map((order) => ({
-      name: order.patientName || "Unknown",
-      pid: order.patientId || "N/A",
-      amount: order.total,
-      time: order.time || "N/A",
-      referredBy: order.referredBy || "Direct",
-      hospital: order.referringHospital || "N/A"
+      name: order?.patientName || "Unknown",
+      pid: order?.patientId || order?.pid || "N/A",
+      amount: order?.total,
+      time: order?.time || "N/A",
+      referredBy: order?.referredBy || "Direct",
+      hospital: order?.referringHospital || "N/A"
     }))
     .sort((a, b) => b.amount - a.amount);
 }
 
 function getTodaysDiscountPatients(orders, appDate = new Date()) {
   const todayString = getAppDateString(appDate);
-  return (orders || [])
-    .filter((order) => toDateString(order.date) === todayString && (order.discount || 0) > 0)
+  return validOrders(orders)
+    .filter((order) => toDateString(order?.date) === todayString && (order?.discount || 0) > 0)
     .map((order) => ({
-      name: order.patientName || "Unknown",
-      pid: order.patientId || "N/A",
-      discount: order.discount || 0,
-      amount: order.total,
-      time: order.time || "N/A",
-      referredBy: order.referredBy || "Direct",
-      hospital: order.referringHospital || "N/A"
+      name: order?.patientName || "Unknown",
+      pid: order?.patientId || order?.pid || "N/A",
+      discount: order?.discount || 0,
+      amount: order?.total,
+      time: order?.time || "N/A",
+      referredBy: order?.referredBy || "Direct",
+      hospital: order?.referringHospital || "N/A"
     }))
     .sort((a, b) => b.discount - a.discount);
 }
 
 function getTodaysFullPaymentPatients(orders, appDate = new Date()) {
   const todayString = getAppDateString(appDate);
-  return (orders || [])
-    .filter((order) => toDateString(order.date) === todayString && order.status === "PAID")
+  return validOrders(orders)
+    .filter((order) => toDateString(order?.date) === todayString && order?.status === "PAID")
     .map((order) => ({
-      name: order.patientName || "Unknown",
-      pid: order.patientId || "N/A",
-      amount: order.total,
-      time: order.time || "N/A",
-      referredBy: order.referredBy || "Direct",
-      hospital: order.referringHospital || "N/A"
+      name: order?.patientName || "Unknown",
+      pid: order?.patientId || order?.pid || "N/A",
+      amount: order?.total,
+      time: order?.time || "N/A",
+      referredBy: order?.referredBy || "Direct",
+      hospital: order?.referringHospital || "N/A"
     }))
     .sort((a, b) => b.amount - a.amount);
 }
 
 function getTodaysOutstandingPatients(orders, appDate = new Date()) {
   const todayString = getAppDateString(appDate);
-  return (orders || [])
-    .filter((order) => toDateString(order.date) === todayString && (order.balance || 0) > 0)
+  return validOrders(orders)
+    .filter((order) => toDateString(order?.date) === todayString && (order?.balance || 0) > 0)
     .map((order) => ({
-      name: order.patientName || "Unknown",
-      pid: order.patientId || "N/A",
-      balance: order.balance || 0,
-      amount: order.total,
-      time: order.time || "N/A",
-      referredBy: order.referredBy || "Direct",
-      hospital: order.referringHospital || "N/A"
+      name: order?.patientName || "Unknown",
+      pid: order?.patientId || order?.pid || "N/A",
+      balance: order?.balance || 0,
+      amount: order?.total,
+      time: order?.time || "N/A",
+      referredBy: order?.referredBy || "Direct",
+      hospital: order?.referringHospital || "N/A"
     }))
     .sort((a, b) => b.balance - a.balance);
 }
@@ -318,13 +325,13 @@ function getQuickStatPatients(orders, statType, appDate = new Date()) {
   if (statType === "revenue") return getTodaysRevenuePatients(orders, appDate);
   if (statType === "patients") {
     const todayString = getAppDateString(appDate);
-    return (orders || []).filter((order) => toDateString(order.date) === todayString).map((order) => ({
-      name: order.patientName || "Unknown",
-      pid: order.patientId || "N/A",
-      amount: order.total,
-      time: order.time || "N/A",
-      referredBy: order.referredBy || "Direct",
-      hospital: order.referringHospital || "N/A"
+    return validOrders(orders).filter((order) => toDateString(order?.date) === todayString).map((order) => ({
+      name: order?.patientName || "Unknown",
+      pid: order?.patientId || order?.pid || "N/A",
+      amount: order?.total,
+      time: order?.time || "N/A",
+      referredBy: order?.referredBy || "Direct",
+      hospital: order?.referringHospital || "N/A"
     }));
   }
   if (statType === "discounts") return getTodaysDiscountPatients(orders, appDate);

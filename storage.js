@@ -18,6 +18,18 @@ const SYNCABLE_ENTITY_TYPES = Object.freeze([
   'drafts',
   'company_profile'
 ]);
+const FULL_APP_DATA_KEYS = Object.freeze(['users', 'prList', 'inventory', 'orders', 'auditLog', 'drafts', 'expenses']);
+const UUID_BACKFILL_PREFIXES = Object.freeze({
+  user: '10000000-0000-5000-8000-',
+  pr: '20000000-0000-5000-8000-',
+  inventory: '30000000-0000-5000-8000-',
+  order: '40000000-0000-5000-8000-',
+  service: '50000000-0000-5000-8000-',
+  audit: '60000000-0000-5000-8000-',
+  draft: '70000000-0000-5000-8000-',
+  expense: '80000000-0000-5000-8000-',
+  profile: '90000000-0000-5000-8000-'
+});
 
 function ensureDir(dirPath) {
   if (!fs.existsSync(dirPath)) {
@@ -49,6 +61,10 @@ function extractAppData(obj) {
   return obj;
 }
 
+function arrayCount(value) {
+  return Array.isArray(value) ? value.length : 0;
+}
+
 function hasOwn(obj, key) {
   return Object.prototype.hasOwnProperty.call(obj || {}, key);
 }
@@ -64,6 +80,15 @@ function parseJsonValue(value, fallback) {
 
 function nowIso() {
   return new Date().toISOString();
+}
+
+function toLocalDateKey(value) {
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
 }
 
 function toIso(value, fallback = null) {
@@ -166,14 +191,24 @@ function createStorage({ userDataPath, legacyFilePath }) {
     if (db) return db;
     if (!Database) return null;
     ensureDir(storageDir);
+    const startedAt = Date.now();
+    console.log(`[PERF] storage.openDb started dbPath=${dbPath}`);
     db = new Database(dbPath);
+    console.log(`[PERF] storage.openDb connected: ${Date.now() - startedAt}ms`);
     db.pragma('foreign_keys = ON');
     db.pragma('journal_mode = WAL');
     db.pragma('synchronous = FULL');
+    console.log(`[PERF] storage.openDb pragmas applied: ${Date.now() - startedAt}ms`);
     createSchema(db);
+    console.log(`[PERF] storage.openDb schema ensured: ${Date.now() - startedAt}ms`);
     migrateLocalSyncSchema(db);
+    console.log(`[PERF] storage.openDb sync schema checked: ${Date.now() - startedAt}ms`);
+    createIndexes(db);
+    console.log(`[PERF] storage.openDb indexes ensured: ${Date.now() - startedAt}ms`);
     seedBranch(db);
+    console.log(`[PERF] storage.openDb branch ensured: ${Date.now() - startedAt}ms`);
     migrateExpensesJsonToSqlite(db);
+    console.log(`[PERF] storage.openDb expenses migration checked: ${Date.now() - startedAt}ms`);
     return db;
   }
 
@@ -368,6 +403,47 @@ function createStorage({ userDataPath, legacyFilePath }) {
         record_hash TEXT
       );
 
+      CREATE TABLE IF NOT EXISTS clinical_specialists (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        status TEXT NOT NULL,
+        config_json TEXT NOT NULL DEFAULT '{}',
+        record_order INTEGER NOT NULL UNIQUE,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS clinical_billing_records (
+        id TEXT PRIMARY KEY,
+        specialist_id TEXT NOT NULL,
+        order_json TEXT NOT NULL,
+        date TEXT,
+        time TEXT,
+        receipt_number TEXT,
+        record_order INTEGER NOT NULL UNIQUE,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS clinical_drafts (
+        id TEXT PRIMARY KEY,
+        specialist_id TEXT NOT NULL,
+        draft_json TEXT NOT NULL,
+        patient_name TEXT,
+        pid TEXT,
+        last_saved TEXT,
+        billing_step INTEGER,
+        record_order INTEGER NOT NULL UNIQUE,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS clinical_settings (
+        key TEXT PRIMARY KEY,
+        value_json TEXT NOT NULL DEFAULT 'null',
+        updated_at TEXT NOT NULL
+      );
+
       CREATE TABLE IF NOT EXISTS company_profile (
         id INTEGER PRIMARY KEY CHECK (id = 1),
         uuid TEXT,
@@ -415,38 +491,51 @@ function createStorage({ userDataPath, legacyFilePath }) {
         details TEXT,
         created_at TEXT NOT NULL
       );
-
-      CREATE INDEX IF NOT EXISTS idx_pr_contacts_name ON pr_contacts(name);
-      CREATE INDEX IF NOT EXISTS idx_pr_contacts_hospital ON pr_contacts(hospital);
-      CREATE INDEX IF NOT EXISTS idx_pr_contacts_uuid ON pr_contacts(uuid);
-      CREATE INDEX IF NOT EXISTS idx_inventory_name ON inventory(name);
-      CREATE INDEX IF NOT EXISTS idx_inventory_category ON inventory(category);
-      CREATE INDEX IF NOT EXISTS idx_inventory_uuid ON inventory(uuid);
-      CREATE INDEX IF NOT EXISTS idx_patients_branch_pid ON patients(branch_id, pid);
-      CREATE INDEX IF NOT EXISTS idx_patients_updated_at ON patients(updated_at);
-      CREATE INDEX IF NOT EXISTS idx_orders_date ON orders(date);
-      CREATE INDEX IF NOT EXISTS idx_orders_id ON orders(id);
-      CREATE INDEX IF NOT EXISTS idx_orders_uuid ON orders(uuid);
-      CREATE INDEX IF NOT EXISTS idx_orders_patient_id ON orders(patient_id);
-      CREATE INDEX IF NOT EXISTS idx_orders_pid ON orders(pid);
-      CREATE INDEX IF NOT EXISTS idx_orders_referred_by ON orders(referred_by);
-      CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status);
-      CREATE INDEX IF NOT EXISTS idx_order_services_uuid ON order_services(uuid);
-      CREATE INDEX IF NOT EXISTS idx_order_services_order_uuid ON order_services(order_uuid);
-      CREATE INDEX IF NOT EXISTS idx_order_services_name ON order_services(name);
-      CREATE INDEX IF NOT EXISTS idx_audit_logs_timestamp ON audit_logs(timestamp);
-      CREATE INDEX IF NOT EXISTS idx_audit_logs_uuid ON audit_logs(uuid);
-      CREATE INDEX IF NOT EXISTS idx_audit_logs_id ON audit_logs(id);
-      CREATE INDEX IF NOT EXISTS idx_audit_logs_action ON audit_logs(action);
-      CREATE INDEX IF NOT EXISTS idx_audit_logs_user ON audit_logs(user);
-      CREATE INDEX IF NOT EXISTS idx_expenses_uuid ON expenses(uuid);
-      CREATE INDEX IF NOT EXISTS idx_expenses_date ON expenses(date);
-      CREATE INDEX IF NOT EXISTS idx_expenses_category ON expenses(category);
-      CREATE INDEX IF NOT EXISTS idx_company_profile_uuid ON company_profile(uuid);
-      CREATE INDEX IF NOT EXISTS idx_sync_queue_status ON sync_queue(status, next_attempt_at, created_at);
-      CREATE INDEX IF NOT EXISTS idx_sync_queue_entity ON sync_queue(entity_type, entity_id, status);
-      CREATE INDEX IF NOT EXISTS idx_sync_conflicts_entity ON sync_conflicts(entity_type, entity_id);
     `);
+  }
+
+  function createIndexes(d) {
+    const indexDefinitions = [
+      { table: 'pr_contacts', columns: ['name'], sql: 'CREATE INDEX IF NOT EXISTS idx_pr_contacts_name ON pr_contacts(name)' },
+      { table: 'pr_contacts', columns: ['hospital'], sql: 'CREATE INDEX IF NOT EXISTS idx_pr_contacts_hospital ON pr_contacts(hospital)' },
+      { table: 'pr_contacts', columns: ['uuid'], sql: 'CREATE INDEX IF NOT EXISTS idx_pr_contacts_uuid ON pr_contacts(uuid)' },
+      { table: 'inventory', columns: ['name'], sql: 'CREATE INDEX IF NOT EXISTS idx_inventory_name ON inventory(name)' },
+      { table: 'inventory', columns: ['category'], sql: 'CREATE INDEX IF NOT EXISTS idx_inventory_category ON inventory(category)' },
+      { table: 'inventory', columns: ['uuid'], sql: 'CREATE INDEX IF NOT EXISTS idx_inventory_uuid ON inventory(uuid)' },
+      { table: 'patients', columns: ['branch_id', 'pid'], sql: 'CREATE INDEX IF NOT EXISTS idx_patients_branch_pid ON patients(branch_id, pid)' },
+      { table: 'patients', columns: ['patient_name'], sql: 'CREATE INDEX IF NOT EXISTS idx_patients_patient_name ON patients(patient_name)' },
+      { table: 'patients', columns: ['contact'], sql: 'CREATE INDEX IF NOT EXISTS idx_patients_contact ON patients(contact)' },
+      { table: 'patients', columns: ['updated_at'], sql: 'CREATE INDEX IF NOT EXISTS idx_patients_updated_at ON patients(updated_at)' },
+      { table: 'orders', columns: ['date'], sql: 'CREATE INDEX IF NOT EXISTS idx_orders_date ON orders(date)' },
+      { table: 'orders', columns: ['id'], sql: 'CREATE INDEX IF NOT EXISTS idx_orders_id ON orders(id)' },
+      { table: 'orders', columns: ['uuid'], sql: 'CREATE INDEX IF NOT EXISTS idx_orders_uuid ON orders(uuid)' },
+      { table: 'orders', columns: ['patient_id'], sql: 'CREATE INDEX IF NOT EXISTS idx_orders_patient_id ON orders(patient_id)' },
+      { table: 'orders', columns: ['pid'], sql: 'CREATE INDEX IF NOT EXISTS idx_orders_pid ON orders(pid)' },
+      { table: 'orders', columns: ['referred_by'], sql: 'CREATE INDEX IF NOT EXISTS idx_orders_referred_by ON orders(referred_by)' },
+      { table: 'orders', columns: ['status'], sql: 'CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status)' },
+      { table: 'order_services', columns: ['uuid'], sql: 'CREATE INDEX IF NOT EXISTS idx_order_services_uuid ON order_services(uuid)' },
+      { table: 'order_services', columns: ['order_uuid'], sql: 'CREATE INDEX IF NOT EXISTS idx_order_services_order_uuid ON order_services(order_uuid)' },
+      { table: 'order_services', columns: ['name'], sql: 'CREATE INDEX IF NOT EXISTS idx_order_services_name ON order_services(name)' },
+      { table: 'audit_logs', columns: ['timestamp'], sql: 'CREATE INDEX IF NOT EXISTS idx_audit_logs_timestamp ON audit_logs(timestamp)' },
+      { table: 'audit_logs', columns: ['uuid'], sql: 'CREATE INDEX IF NOT EXISTS idx_audit_logs_uuid ON audit_logs(uuid)' },
+      { table: 'audit_logs', columns: ['id'], sql: 'CREATE INDEX IF NOT EXISTS idx_audit_logs_id ON audit_logs(id)' },
+      { table: 'audit_logs', columns: ['action'], sql: 'CREATE INDEX IF NOT EXISTS idx_audit_logs_action ON audit_logs(action)' },
+      { table: 'audit_logs', columns: ['user'], sql: 'CREATE INDEX IF NOT EXISTS idx_audit_logs_user ON audit_logs(user)' },
+      { table: 'expenses', columns: ['uuid'], sql: 'CREATE INDEX IF NOT EXISTS idx_expenses_uuid ON expenses(uuid)' },
+      { table: 'expenses', columns: ['date'], sql: 'CREATE INDEX IF NOT EXISTS idx_expenses_date ON expenses(date)' },
+      { table: 'expenses', columns: ['category'], sql: 'CREATE INDEX IF NOT EXISTS idx_expenses_category ON expenses(category)' },
+      { table: 'company_profile', columns: ['uuid'], sql: 'CREATE INDEX IF NOT EXISTS idx_company_profile_uuid ON company_profile(uuid)' },
+      { table: 'sync_queue', columns: ['status', 'next_attempt_at', 'created_at'], sql: 'CREATE INDEX IF NOT EXISTS idx_sync_queue_status ON sync_queue(status, next_attempt_at, created_at)' },
+      { table: 'sync_queue', columns: ['entity_type', 'entity_id', 'status'], sql: 'CREATE INDEX IF NOT EXISTS idx_sync_queue_entity ON sync_queue(entity_type, entity_id, status)' },
+      { table: 'sync_conflicts', columns: ['entity_type', 'entity_id'], sql: 'CREATE INDEX IF NOT EXISTS idx_sync_conflicts_entity ON sync_conflicts(entity_type, entity_id)' }
+    ];
+
+    indexDefinitions.forEach((definition) => {
+      const columns = columnSet(d, definition.table);
+      if (definition.columns.every((column) => columns.has(column))) {
+        d.exec(definition.sql);
+      }
+    });
   }
 
   function tableExists(d, table) {
@@ -477,11 +566,12 @@ function createStorage({ userDataPath, legacyFilePath }) {
 
   function backfillUuidColumn(d, table, idColumn, namespace) {
     if (!tableExists(d, table)) return;
-    const rows = d.prepare(`SELECT rowid AS rowid_value, ${idColumn} AS entity_id FROM ${table} WHERE ${idColumn} IS NULL OR ${idColumn} = ''`).all();
-    const update = d.prepare(`UPDATE ${table} SET ${idColumn} = ? WHERE rowid = ?`);
-    rows.forEach((row) => {
-      update.run(stableUuid(namespace, `${row.rowid_value}:${Date.now()}:${Math.random()}`), row.rowid_value);
-    });
+    const prefix = UUID_BACKFILL_PREFIXES[namespace] || '00000000-0000-5000-8000-';
+    d.prepare(`
+      UPDATE ${table}
+      SET ${idColumn} = ? || printf('%012x', rowid)
+      WHERE ${idColumn} IS NULL OR ${idColumn} = ''
+    `).run(prefix);
   }
 
   function backfillCommonMetadata(d, table, dateColumn = null) {
@@ -507,6 +597,19 @@ function createStorage({ userDataPath, legacyFilePath }) {
   }
 
   function migrateLocalSyncSchema(d) {
+    const storedVersion = Number(d.pragma('user_version', { simple: true }) || 0);
+    if (storedVersion >= LOCAL_SCHEMA_VERSION) {
+      const completedVersion = getSyncStateValue(d, 'local_sync_migration_version');
+      if (completedVersion !== String(LOCAL_SCHEMA_VERSION)) {
+        const now = nowIso();
+        setSyncStateValue(d, 'local_sync_migration_version', LOCAL_SCHEMA_VERSION, now);
+        setSyncStateValue(d, 'local_sync_migration_status', 'completed', now);
+      }
+      console.log(`[MIGRATION] Already completed local sync schema v${LOCAL_SCHEMA_VERSION}`);
+      console.log(`[MIGRATION] Skipped local sync schema migration; database user_version=${storedVersion}`);
+      return;
+    }
+
     ensureColumn(d, 'orders', 'uuid', 'uuid TEXT');
     ensureColumn(d, 'orders', 'patient_id', 'patient_id TEXT');
     ensureColumn(d, 'order_services', 'order_uuid', 'order_uuid TEXT');
@@ -521,28 +624,34 @@ function createStorage({ userDataPath, legacyFilePath }) {
     ensureSyncColumns(d, 'expenses', 'uuid');
     ensureSyncColumns(d, 'company_profile', 'uuid');
 
-    backfillUuidColumn(d, 'users', 'id', 'user');
-    backfillUuidColumn(d, 'pr_contacts', 'uuid', 'pr');
-    backfillUuidColumn(d, 'inventory', 'uuid', 'inventory');
-    backfillUuidColumn(d, 'orders', 'uuid', 'order');
-    backfillUuidColumn(d, 'order_services', 'uuid', 'service');
-    backfillUuidColumn(d, 'audit_logs', 'uuid', 'audit');
-    backfillUuidColumn(d, 'drafts', 'uuid', 'draft');
-    backfillUuidColumn(d, 'expenses', 'uuid', 'expense');
-    backfillUuidColumn(d, 'company_profile', 'uuid', 'profile');
+    const backfillTx = d.transaction(() => {
+      backfillUuidColumn(d, 'users', 'id', 'user');
+      backfillUuidColumn(d, 'pr_contacts', 'uuid', 'pr');
+      backfillUuidColumn(d, 'inventory', 'uuid', 'inventory');
+      backfillUuidColumn(d, 'orders', 'uuid', 'order');
+      backfillUuidColumn(d, 'order_services', 'uuid', 'service');
+      backfillUuidColumn(d, 'audit_logs', 'uuid', 'audit');
+      backfillUuidColumn(d, 'drafts', 'uuid', 'draft');
+      backfillUuidColumn(d, 'expenses', 'uuid', 'expense');
+      backfillUuidColumn(d, 'company_profile', 'uuid', 'profile');
 
-    backfillCommonMetadata(d, 'users');
-    backfillCommonMetadata(d, 'pr_contacts');
-    backfillCommonMetadata(d, 'inventory');
-    backfillCommonMetadata(d, 'orders', 'date');
-    backfillCommonMetadata(d, 'order_services');
-    backfillCommonMetadata(d, 'audit_logs', 'timestamp');
-    backfillCommonMetadata(d, 'drafts', 'last_saved');
-    backfillCommonMetadata(d, 'expenses', 'date');
-    backfillCommonMetadata(d, 'company_profile');
-    migrateOrderServiceOrderUuid(d);
+      backfillCommonMetadata(d, 'users');
+      backfillCommonMetadata(d, 'pr_contacts');
+      backfillCommonMetadata(d, 'inventory');
+      backfillCommonMetadata(d, 'orders', 'date');
+      backfillCommonMetadata(d, 'order_services');
+      backfillCommonMetadata(d, 'audit_logs', 'timestamp');
+      backfillCommonMetadata(d, 'drafts', 'last_saved');
+      backfillCommonMetadata(d, 'expenses', 'date');
+      backfillCommonMetadata(d, 'company_profile');
+      migrateOrderServiceOrderUuid(d);
+    });
+    backfillTx();
 
     d.pragma(`user_version = ${LOCAL_SCHEMA_VERSION}`);
+    const now = nowIso();
+    setSyncStateValue(d, 'local_sync_migration_version', LOCAL_SCHEMA_VERSION, now);
+    setSyncStateValue(d, 'local_sync_migration_status', 'completed', now);
   }
 
   function seedBranch(d) {
@@ -640,16 +749,106 @@ function createStorage({ userDataPath, legacyFilePath }) {
     }
   }
 
+  function relationalBusinessCounts(d) {
+    return {
+      users: countRows(d, 'users'),
+      prList: countRows(d, 'pr_contacts'),
+      inventory: countRows(d, 'inventory'),
+      patients: countRows(d, 'patients'),
+      orders: countRows(d, 'orders'),
+      orderServices: countRows(d, 'order_services'),
+      auditLog: countRows(d, 'audit_logs'),
+      drafts: countRows(d, 'drafts'),
+      expenses: countRows(d, 'expenses')
+    };
+  }
+
+  function tableHasAnyRows(d, table) {
+    if (!tableExists(d, table)) return false;
+    try {
+      return Boolean(d.prepare(`SELECT 1 FROM ${table} LIMIT 1`).get());
+    } catch (error) {
+      return false;
+    }
+  }
+
+  function relationalBusinessHasAnyData(d) {
+    return [
+      'users',
+      'pr_contacts',
+      'inventory',
+      'orders',
+      'audit_logs',
+      'drafts',
+      'expenses'
+    ].some((table) => tableHasAnyRows(d, table));
+  }
+
+  function dataBusinessCounts(data = {}) {
+    return {
+      users: arrayCount(data.users),
+      prList: arrayCount(data.prList),
+      inventory: arrayCount(data.inventory),
+      orders: arrayCount(data.orders),
+      auditLog: arrayCount(data.auditLog),
+      drafts: arrayCount(data.drafts),
+      expenses: arrayCount(data.expenses)
+    };
+  }
+
+  function businessCountSummary(counts = {}) {
+    return Object.entries(counts).map(([key, value]) => `${key}=${Number(value || 0)}`).join(' ');
+  }
+
+  function hasLegacyBusinessData(data = {}) {
+    const counts = dataBusinessCounts(data);
+    return counts.orders > 0 || counts.inventory > 0 || counts.prList > 0 || counts.auditLog > 0 || counts.drafts > 0 || counts.expenses > 0;
+  }
+
+  function repairRelationalDataFromLegacyIfNeeded(d) {
+    if (relationalBusinessHasAnyData(d)) return;
+
+    const legacyData = loadFromLegacyFile();
+    if (!hasLegacyBusinessData(legacyData)) return;
+
+    const startedAt = Date.now();
+    const legacyCounts = dataBusinessCounts(legacyData);
+    console.log(`[REPAIR] SQLite business tables are empty; restoring from legacy config.json ${businessCountSummary(legacyCounts)}`);
+    writeRelationalData(legacyData, { enqueueSync: false, reason: 'legacy-config-repair' });
+    const repairedCounts = relationalBusinessCounts(d);
+    const now = nowIso();
+    setSyncStateValue(d, 'legacy_config_repair_status', 'completed', now);
+    setSyncStateValue(d, 'legacy_config_repair_completed_at', now, now);
+    setSyncStateValue(d, 'legacy_config_repair_counts', JSON.stringify(repairedCounts), now);
+    console.log(`[REPAIR] Legacy config restore completed in ${Date.now() - startedAt}ms ${businessCountSummary(repairedCounts)}`);
+  }
+
+  function isUnsafePartialSavePayload(data = {}) {
+    if (!data || typeof data !== 'object') return true;
+    if (data.startupOnly || data.dashboardOnly || data.recordsPage || data.analysisOnly) return true;
+    const requiredKeys = FULL_APP_DATA_KEYS.filter((key) => key !== 'expenses');
+    if (!requiredKeys.every((key) => hasOwn(data, key) && Array.isArray(data[key]))) return true;
+    return hasOwn(data, 'expenses') && !Array.isArray(data.expenses);
+  }
+
   function ensureInitialized() {
     if (initialized) return;
+    const startedAt = Date.now();
+    console.log('[PERF] storage.ensureInitialized started');
     ensureDir(storageDir);
     if (!Database) {
       initialized = true;
+      console.log(`[PERF] storage.ensureInitialized completed without SQLite: ${Date.now() - startedAt}ms`);
       return;
     }
     const d = openDb();
+    console.log(`[PERF] storage.ensureInitialized openDb ready: ${Date.now() - startedAt}ms`);
     if (!hasRelationalData(d)) createSchema(d);
+    console.log(`[PERF] storage.ensureInitialized relational schema checked: ${Date.now() - startedAt}ms`);
+    repairRelationalDataFromLegacyIfNeeded(d);
+    console.log(`[PERF] storage.ensureInitialized legacy repair checked: ${Date.now() - startedAt}ms`);
     initialized = true;
+    console.log(`[PERF] storage.ensureInitialized completed: ${Date.now() - startedAt}ms`);
   }
 
   function loadExpensesFromDb(d) {
@@ -671,15 +870,38 @@ function createStorage({ userDataPath, legacyFilePath }) {
     }));
   }
 
-  function loadData() {
-    ensureInitialized();
-    if (!Database) {
-      const legacyData = loadFromLegacyFile();
-      return { ...legacyData, expenses: Array.isArray(legacyData.expenses) ? legacyData.expenses : loadExpensesJsonCollection() };
+  function countRows(d, table) {
+    if (!tableExists(d, table)) return 0;
+    try {
+      return Number(d.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get().count || 0);
+    } catch (error) {
+      return 0;
     }
+  }
 
-    const d = openDb();
-    const users = d.prepare('SELECT * FROM users ORDER BY record_order').all().map((row) => ({
+  function logStartupDbStats(d) {
+    const stats = {
+      users: countRows(d, 'users'),
+      pr_contacts: countRows(d, 'pr_contacts'),
+      inventory: countRows(d, 'inventory'),
+      patients: countRows(d, 'patients'),
+      orders: countRows(d, 'orders'),
+      order_services: countRows(d, 'order_services'),
+      audit_logs: countRows(d, 'audit_logs'),
+      drafts: countRows(d, 'drafts'),
+      expenses: countRows(d, 'expenses'),
+      sync_queue: countRows(d, 'sync_queue')
+    };
+    console.log(`[PERF] Startup DB counts: ${Object.entries(stats).map(([key, value]) => `${key}=${value}`).join(' ')}`);
+  }
+
+  function logLoadStep(label, startedAt, extra = '') {
+    const suffix = extra ? ` ${extra}` : '';
+    console.log(`[PERF] storage.loadData ${label}: ${Date.now() - startedAt}ms${suffix}`);
+  }
+
+  function mapUserRow(row) {
+    return {
       id: row.id,
       username: row.username,
       password: row.password,
@@ -687,8 +909,582 @@ function createStorage({ userDataPath, legacyFilePath }) {
       fullName: row.full_name,
       branchId: row.branch_id,
       syncStatus: row.sync_status
-    }));
+    };
+  }
 
+  function mapAuditRow(row) {
+    return {
+      id: row.id,
+      syncId: row.uuid,
+      branchId: row.branch_id,
+      syncStatus: row.sync_status,
+      timestamp: row.timestamp,
+      user: row.user,
+      role: row.role,
+      action: row.action,
+      details: row.details
+    };
+  }
+
+  function mapInventoryRow(row) {
+    return {
+      id: row.id,
+      syncId: row.uuid,
+      branchId: row.branch_id,
+      syncStatus: row.sync_status,
+      name: row.name,
+      category: row.category,
+      price: row.price
+    };
+  }
+
+  function mapOrderRow(row, serviceStmt) {
+    const order = {
+      id: row.id,
+      syncId: row.uuid,
+      patientSyncId: row.patient_id,
+      branchId: row.branch_id,
+      syncStatus: row.sync_status,
+      patientName: row.patient_name,
+      pid: row.pid,
+      services: [],
+      total: row.total,
+      status: row.status,
+      referredBy: row.referred_by,
+      date: row.date,
+      time: row.time,
+      staffName: row.staff_name,
+      paymentMethod: row.payment_method,
+      paymentStatus: row.payment_status,
+      amountPaid: row.amount_paid,
+      balance: row.balance
+    };
+    if (row.patient_contact) {
+      order.contact = row.patient_contact;
+      order.phone = row.patient_contact;
+    }
+    order.services = serviceStmt.all(row.order_pk).map((service) => ({
+      id: service.uuid,
+      syncId: service.uuid,
+      name: service.name,
+      category: service.category,
+      price: service.price
+    }));
+    if (row.discount_present) order.discount = row.discount;
+    if (row.referred_hospital_present) order.referredHospital = row.referred_hospital;
+    if (row.split_payments_present) order.splitPayments = parseJsonValue(row.split_payments_json, null);
+    return order;
+  }
+
+  function mapCompanyProfileRow(profile) {
+    return profile ? {
+      syncId: profile.uuid,
+      branchId: profile.branch_id,
+      syncStatus: profile.sync_status,
+      name: profile.name,
+      address: profile.address,
+      email: profile.email,
+      contact: profile.contact,
+      logo: profile.logo
+    } : undefined;
+  }
+
+  function loadStartupData() {
+    const loadStartedAt = Date.now();
+    ensureInitialized();
+    if (!Database) {
+      const legacyData = loadFromLegacyFile();
+      return {
+        users: Array.isArray(legacyData.users) ? legacyData.users : [],
+        companyProfile: legacyData.companyProfile || {},
+        counts: {},
+        startupOnly: true
+      };
+    }
+
+    const d = openDb();
+    const users = d.prepare('SELECT * FROM users ORDER BY record_order').all().map(mapUserRow);
+    const profile = d.prepare('SELECT * FROM company_profile WHERE id = 1').get();
+    const counts = {
+      users: users.length,
+      companyProfile: profile ? 1 : 0
+    };
+    console.log(`[PERF] storage.loadStartupData completed: ${Date.now() - loadStartedAt}ms users=${users.length} companyProfile=${counts.companyProfile}`);
+    return {
+      users,
+      companyProfile: mapCompanyProfileRow(profile) || {},
+      counts,
+      startupOnly: true
+    };
+  }
+
+  function loadStartupDataAsync() {
+    return new Promise((resolve) => {
+      setImmediate(() => {
+        try {
+          resolve(loadStartupData());
+        } catch (err) {
+          console.error('[STORAGE] Failed to load startup data:', err.message);
+          resolve({ users: [], companyProfile: {}, counts: {}, startupOnly: true });
+        }
+      });
+    });
+  }
+
+  function normalizeAuditPageOptions(options = {}) {
+    const page = Math.max(0, Number(options.page) || 0);
+    const pageSize = Math.min(100, Math.max(1, Number(options.pageSize) || 10));
+    const filters = options.filters && typeof options.filters === 'object' ? options.filters : {};
+    return {
+      page,
+      pageSize,
+      filters: {
+        searchQuery: String(filters.searchQuery || '').trim(),
+        user: String(filters.user || '').trim(),
+        action: String(filters.action || '').trim(),
+        startDate: String(filters.startDate || '').trim(),
+        endDate: String(filters.endDate || '').trim()
+      }
+    };
+  }
+
+  function buildAuditWhere(filters = {}) {
+    const clauses = [];
+    const params = [];
+    if (filters.searchQuery) {
+      const value = `%${filters.searchQuery.replace(/[%_]/g, (match) => `\\${match}`)}%`;
+      clauses.push("(user LIKE ? ESCAPE '\\' OR action LIKE ? ESCAPE '\\' OR details LIKE ? ESCAPE '\\')");
+      params.push(value, value, value);
+    }
+    if (filters.user) {
+      clauses.push('user = ?');
+      params.push(filters.user);
+    }
+    if (filters.action) {
+      clauses.push('action = ?');
+      params.push(filters.action);
+    }
+    if (filters.startDate) {
+      clauses.push('julianday(timestamp) >= julianday(?)');
+      params.push(`${filters.startDate}T00:00:00.000Z`);
+    }
+    if (filters.endDate) {
+      clauses.push('julianday(timestamp) <= julianday(?)');
+      params.push(`${filters.endDate}T23:59:59.999Z`);
+    }
+    return {
+      whereSql: clauses.length ? `WHERE ${clauses.join(' AND ')}` : '',
+      params
+    };
+  }
+
+  function loadAuditPage(options = {}) {
+    const startedAt = Date.now();
+    const normalized = normalizeAuditPageOptions(options);
+    ensureInitialized();
+    if (!Database) {
+      const legacyData = loadFromLegacyFile();
+      const auditLog = Array.isArray(legacyData.auditLog) ? legacyData.auditLog : [];
+      const items = auditLog.slice(normalized.page * normalized.pageSize, (normalized.page + 1) * normalized.pageSize);
+      return {
+        auditLog: items,
+        page: normalized.page,
+        pageSize: normalized.pageSize,
+        total: auditLog.length,
+        totalPages: Math.max(1, Math.ceil(auditLog.length / normalized.pageSize)),
+        stats: {
+          totalLogs: auditLog.length,
+          uniqueUsers: 0,
+          uniqueActions: 0,
+          users: [],
+          actions: []
+        }
+      };
+    }
+
+    const d = openDb();
+    const { whereSql, params } = buildAuditWhere(normalized.filters);
+    const total = Number(d.prepare(`SELECT COUNT(*) AS count FROM audit_logs ${whereSql}`).get(...params).count || 0);
+    const offset = normalized.page * normalized.pageSize;
+    const auditLog = d.prepare(`SELECT * FROM audit_logs ${whereSql} ORDER BY timestamp DESC, id DESC LIMIT ? OFFSET ?`)
+      .all(...params, normalized.pageSize, offset)
+      .map(mapAuditRow);
+    const users = d.prepare("SELECT DISTINCT user FROM audit_logs WHERE user IS NOT NULL AND user <> '' ORDER BY user").all().map((row) => row.user);
+    const actions = d.prepare("SELECT DISTINCT action FROM audit_logs WHERE action IS NOT NULL AND action <> '' ORDER BY action").all().map((row) => row.action);
+    console.log(`[PERF] storage.loadAuditPage completed: ${Date.now() - startedAt}ms page=${normalized.page} pageSize=${normalized.pageSize} rows=${auditLog.length} total=${total}`);
+    return {
+      auditLog,
+      page: normalized.page,
+      pageSize: normalized.pageSize,
+      total,
+      totalPages: Math.max(1, Math.ceil(total / normalized.pageSize)),
+      stats: {
+        totalLogs: total,
+        uniqueUsers: users.length,
+        uniqueActions: actions.length,
+        users,
+        actions
+      }
+    };
+  }
+
+  function loadAuditPageAsync(options = {}) {
+    return new Promise((resolve) => {
+      setImmediate(() => {
+        try {
+          resolve(loadAuditPage(options));
+        } catch (err) {
+          console.error('[STORAGE] Failed to load audit page:', err.message);
+          resolve({ auditLog: [], page: 0, pageSize: 10, total: 0, totalPages: 1, stats: { totalLogs: 0, uniqueUsers: 0, uniqueActions: 0, users: [], actions: [] } });
+        }
+      });
+    });
+  }
+
+  function monthBounds(value = new Date()) {
+    const selected = value instanceof Date ? new Date(value) : new Date(value || new Date());
+    const safeDate = Number.isNaN(selected.getTime()) ? new Date() : selected;
+    const start = new Date(safeDate.getFullYear(), safeDate.getMonth(), 1);
+    const end = new Date(safeDate.getFullYear(), safeDate.getMonth() + 1, 1);
+    return {
+      selectedDate: toLocalDateKey(safeDate),
+      monthStart: toLocalDateKey(start),
+      nextMonthStart: toLocalDateKey(end)
+    };
+  }
+
+  function loadDashboardData(options = {}) {
+    const startedAt = Date.now();
+    ensureInitialized();
+    if (!Database) {
+      const legacyData = loadFromLegacyFile();
+      return { ...legacyData, auditLog: [] };
+    }
+
+    const d = openDb();
+    const bounds = monthBounds(options.date || new Date());
+    const users = d.prepare('SELECT * FROM users ORDER BY record_order').all().map(mapUserRow);
+    const inventory = d.prepare('SELECT * FROM inventory ORDER BY record_order').all().map(mapInventoryRow);
+    const serviceStmt = d.prepare('SELECT * FROM order_services WHERE order_pk = ? ORDER BY line_index');
+    const orders = d.prepare(`
+      SELECT * FROM orders
+      WHERE julianday(date) >= julianday(?) AND julianday(date) < julianday(?)
+      ORDER BY date DESC, time DESC, record_order DESC
+    `).all(bounds.monthStart, bounds.nextMonthStart).map((row) => mapOrderRow(row, serviceStmt));
+    const profile = d.prepare('SELECT * FROM company_profile WHERE id = 1').get();
+    const expenses = loadExpensesFromDb(d).filter((expense) => {
+      const date = new Date(expense.date);
+      return !Number.isNaN(date.getTime()) &&
+        date.toISOString().slice(0, 10) >= bounds.monthStart &&
+        date.toISOString().slice(0, 10) < bounds.nextMonthStart;
+    });
+
+    console.log(`[PERF] storage.loadDashboardData completed: ${Date.now() - startedAt}ms date=${bounds.selectedDate} orders=${orders.length} inventory=${inventory.length} expenses=${expenses.length}`);
+    return {
+      users,
+      prList: [],
+      inventory,
+      drafts: [],
+      orders,
+      auditLog: [],
+      expenses,
+      companyProfile: mapCompanyProfileRow(profile) || {},
+      dashboardOnly: true,
+      dashboardDate: bounds.selectedDate,
+      dashboardMonthStart: bounds.monthStart
+    };
+  }
+
+  function loadDashboardDataAsync(options = {}) {
+    return new Promise((resolve) => {
+      setImmediate(() => {
+        try {
+          resolve(loadDashboardData(options));
+        } catch (err) {
+          console.error('[STORAGE] Failed to load dashboard data:', err.message);
+          resolve({ users: [], prList: [], inventory: [], drafts: [], orders: [], auditLog: [], expenses: [], companyProfile: {}, dashboardOnly: true });
+        }
+      });
+    });
+  }
+
+  function normalizePatientSearchOptions(query, options = {}) {
+    return {
+      query: String(query || '').trim(),
+      limit: Math.min(25, Math.max(1, Number(options.limit) || 10))
+    };
+  }
+
+  function escapeLikeValue(value) {
+    return String(value || '').replace(/[\\%_]/g, (match) => `\\${match}`);
+  }
+
+  function mapPatientSearchRow(row) {
+    return {
+      id: row.id || row.patient_id || row.pid || row.patient_name,
+      patientSyncId: row.patient_id || row.patient_id_fallback || null,
+      patientName: row.patient_name || '',
+      pid: row.pid || '',
+      contact: row.patient_contact || row.contact || '',
+      phone: row.patient_contact || row.contact || '',
+      services: [],
+      total: Number(row.total || 0),
+      status: row.status || '',
+      referredBy: row.referred_by || '',
+      date: row.date || '',
+      time: row.time || '',
+      staffName: row.staff_name || '',
+      paymentMethod: row.payment_method || '',
+      paymentStatus: row.payment_status || '',
+      amountPaid: Number(row.amount_paid || 0),
+      balance: Number(row.balance || 0)
+    };
+  }
+
+  function searchPatients(query, options = {}) {
+    const startedAt = Date.now();
+    const normalized = normalizePatientSearchOptions(query, options);
+    if (normalized.query.length < 2) return [];
+    ensureInitialized();
+    if (!Database) {
+      const legacyData = loadFromLegacyFile();
+      const value = normalized.query.toLowerCase();
+      return (Array.isArray(legacyData.orders) ? legacyData.orders : [])
+        .filter((order) => [order.patientName, order.pid, order.contact, order.phone, order.id].some((field) => String(field || '').toLowerCase().includes(value)))
+        .slice(0, normalized.limit);
+    }
+
+    const d = openDb();
+    const prefix = `${escapeLikeValue(normalized.query)}%`;
+    const contains = `%${escapeLikeValue(normalized.query)}%`;
+    const serviceStmt = d.prepare('SELECT * FROM order_services WHERE order_pk = ? ORDER BY line_index');
+    const seen = new Set();
+    const results = [];
+
+    function addOrderRows(pattern, remainingLimit) {
+      if (remainingLimit <= 0) return;
+      const rows = d.prepare(`
+        SELECT o.*, p.contact AS patient_contact
+        FROM orders o
+        LEFT JOIN patients p ON p.id = o.patient_id OR p.pid = o.pid
+        WHERE o.patient_name LIKE ? ESCAPE '\\'
+           OR o.pid LIKE ? ESCAPE '\\'
+           OR o.id LIKE ? ESCAPE '\\'
+           OR p.contact LIKE ? ESCAPE '\\'
+        ORDER BY o.date DESC, o.time DESC, o.record_order DESC
+        LIMIT ?
+      `).all(pattern, pattern, pattern, pattern, remainingLimit * 2);
+      rows.forEach((row) => {
+        const orderKey = String(row.id || row.uuid || '');
+        const patientKey = String(row.patient_id || row.pid || row.patient_name || '');
+        if ((!orderKey && !patientKey) || seen.has(`order:${orderKey}`) || seen.has(`patient:${patientKey}`) || results.length >= normalized.limit) return;
+        if (orderKey) seen.add(`order:${orderKey}`);
+        if (patientKey) seen.add(`patient:${patientKey}`);
+        results.push(mapOrderRow(row, serviceStmt));
+      });
+    }
+
+    function addPatientRows(pattern, remainingLimit) {
+      if (remainingLimit <= 0) return;
+      const rows = d.prepare(`
+        SELECT p.id AS patient_id_fallback, p.pid, p.patient_name, p.contact, p.last_seen_at
+        FROM patients p
+        WHERE p.patient_name LIKE ? ESCAPE '\\'
+           OR p.pid LIKE ? ESCAPE '\\'
+           OR p.contact LIKE ? ESCAPE '\\'
+        ORDER BY p.last_seen_at DESC, p.patient_name ASC
+        LIMIT ?
+      `).all(pattern, pattern, pattern, remainingLimit * 2);
+      rows.forEach((row) => {
+        const key = String(row.patient_id_fallback || row.pid || row.patient_name || '');
+        if (!key || seen.has(`patient:${key}`) || results.length >= normalized.limit) return;
+        seen.add(`patient:${key}`);
+        results.push(mapPatientSearchRow(row));
+      });
+    }
+
+    addOrderRows(prefix, normalized.limit);
+    if (results.length < normalized.limit) addPatientRows(prefix, normalized.limit - results.length);
+    if (results.length < normalized.limit) addOrderRows(contains, normalized.limit - results.length);
+    if (results.length < normalized.limit) addPatientRows(contains, normalized.limit - results.length);
+    console.log(`[PERF] storage.searchPatients completed: ${Date.now() - startedAt}ms queryLength=${normalized.query.length} rows=${results.length}`);
+    return results.slice(0, normalized.limit);
+  }
+
+  function searchPatientsAsync(query, options = {}) {
+    return new Promise((resolve) => {
+      setImmediate(() => {
+        try {
+          resolve(searchPatients(query, options));
+        } catch (err) {
+          console.error('[STORAGE] Failed to search patients:', err.message);
+          resolve([]);
+        }
+      });
+    });
+  }
+
+  function normalizeRecordsPageOptions(options = {}) {
+    const page = Math.max(0, Number(options.page) || 0);
+    const pageSize = Math.min(200, Math.max(1, Number(options.pageSize) || 50));
+    const filters = options.filters && typeof options.filters === 'object' ? options.filters : {};
+    return {
+      page,
+      pageSize,
+      recordsViewDate: String(options.recordsViewDate || options.date || new Date().toISOString().slice(0, 10)).slice(0, 10),
+      appDate: String(options.appDate || new Date().toISOString().slice(0, 10)).slice(0, 10),
+      filters: {
+        filterType: String(filters.filterType || 'all'),
+        date: String(filters.date || '').slice(0, 10),
+        month: String(filters.month || ''),
+        year: String(filters.year || ''),
+        paymentStatus: String(filters.paymentStatus || 'all'),
+        searchQuery: String(filters.searchQuery || '').trim(),
+        searchAllRecords: Boolean(filters.searchAllRecords)
+      }
+    };
+  }
+
+  function buildRecordsWhere(options = {}) {
+    const clauses = [];
+    const params = [];
+    const filters = options.filters || {};
+    if (filters.filterType === 'date' && filters.date) {
+      clauses.push('substr(date, 1, 10) = ?');
+      params.push(filters.date);
+    } else if (filters.filterType === 'month' && filters.month) {
+      clauses.push('substr(date, 1, 7) = ?');
+      params.push(filters.month);
+    } else if (filters.filterType === 'year' && filters.year) {
+      clauses.push('substr(date, 1, 4) = ?');
+      params.push(filters.year);
+    } else if (!filters.searchAllRecords) {
+      clauses.push('substr(date, 1, 10) = ?');
+      params.push(options.recordsViewDate);
+    }
+
+    if (filters.paymentStatus && filters.paymentStatus !== 'all') {
+      if (filters.paymentStatus === 'paid') clauses.push("(status = 'PAID' OR payment_status = 'full')");
+      else if (filters.paymentStatus === 'pending') clauses.push("status = 'PENDING'");
+      else if (filters.paymentStatus === 'installment') clauses.push("payment_status = 'installment'");
+    }
+
+    if (filters.searchQuery) {
+      const value = `%${filters.searchQuery.replace(/[%_]/g, (match) => `\\${match}`)}%`;
+      clauses.push("(patient_name LIKE ? ESCAPE '\\' OR pid LIKE ? ESCAPE '\\' OR referred_by LIKE ? ESCAPE '\\' OR referred_hospital LIKE ? ESCAPE '\\' OR staff_name LIKE ? ESCAPE '\\' OR date LIKE ? ESCAPE '\\')");
+      params.push(value, value, value, value, value, value);
+    }
+
+    return {
+      whereSql: clauses.length ? `WHERE ${clauses.join(' AND ')}` : '',
+      params
+    };
+  }
+
+  function recordsSummary(d, appDateString) {
+    const appDate = new Date(`${appDateString}T00:00:00.000Z`);
+    const safeDate = Number.isNaN(appDate.getTime()) ? new Date() : appDate;
+    const today = safeDate.toISOString().slice(0, 10);
+    const month = today.slice(0, 7);
+    const year = today.slice(0, 4);
+    const row = d.prepare(`
+      SELECT
+        COUNT(*) AS totalRecords,
+        SUM(CASE WHEN substr(date, 1, 10) = ? THEN 1 ELSE 0 END) AS todaysRecords,
+        SUM(CASE WHEN substr(date, 1, 7) = ? THEN 1 ELSE 0 END) AS monthlyRecords,
+        SUM(CASE WHEN substr(date, 1, 4) = ? THEN 1 ELSE 0 END) AS yearlyRecords,
+        COALESCE(SUM(total), 0) AS totalRecordsValue,
+        COALESCE(SUM(CASE WHEN substr(date, 1, 7) = ? THEN total ELSE 0 END), 0) AS monthlyRecordsValue,
+        COALESCE(SUM(CASE WHEN substr(date, 1, 4) = ? THEN total ELSE 0 END), 0) AS yearlyRecordsValue
+      FROM orders
+    `).get(today, month, year, month, year);
+    return {
+      totalRecords: Number(row.totalRecords || 0),
+      todaysRecords: Number(row.todaysRecords || 0),
+      monthlyRecords: Number(row.monthlyRecords || 0),
+      yearlyRecords: Number(row.yearlyRecords || 0),
+      totalRecordsValue: Number(row.totalRecordsValue || 0),
+      monthlyRecordsValue: Number(row.monthlyRecordsValue || 0),
+      yearlyRecordsValue: Number(row.yearlyRecordsValue || 0)
+    };
+  }
+
+  function loadRecordsPage(options = {}) {
+    const startedAt = Date.now();
+    const normalized = normalizeRecordsPageOptions(options);
+    ensureInitialized();
+    if (!Database) {
+      const legacyData = loadFromLegacyFile();
+      const allOrders = Array.isArray(legacyData.orders) ? legacyData.orders : [];
+      const offset = normalized.page * normalized.pageSize;
+      return {
+        users: legacyData.users || [],
+        prList: legacyData.prList || [],
+        inventory: legacyData.inventory || [],
+        drafts: [],
+        orders: allOrders.slice(offset, offset + normalized.pageSize),
+        auditLog: [],
+        companyProfile: legacyData.companyProfile || {},
+        recordsPage: true,
+        page: normalized.page,
+        pageSize: normalized.pageSize,
+        total: allOrders.length,
+        totalPages: Math.max(1, Math.ceil(allOrders.length / normalized.pageSize))
+      };
+    }
+
+    const d = openDb();
+    const { whereSql, params } = buildRecordsWhere(normalized);
+    const total = Number(d.prepare(`SELECT COUNT(*) AS count FROM orders ${whereSql}`).get(...params).count || 0);
+    const offset = normalized.page * normalized.pageSize;
+    const serviceStmt = d.prepare('SELECT * FROM order_services WHERE order_pk = ? ORDER BY line_index');
+    const orders = d.prepare(`SELECT * FROM orders ${whereSql} ORDER BY date DESC, time DESC, record_order DESC LIMIT ? OFFSET ?`)
+      .all(...params, normalized.pageSize, offset)
+      .map((row) => mapOrderRow(row, serviceStmt));
+    const inventory = d.prepare('SELECT * FROM inventory ORDER BY record_order').all().map(mapInventoryRow);
+    const users = d.prepare('SELECT * FROM users ORDER BY record_order').all().map(mapUserRow);
+    const profile = d.prepare('SELECT * FROM company_profile WHERE id = 1').get();
+    console.log(`[PERF] storage.loadRecordsPage completed: ${Date.now() - startedAt}ms page=${normalized.page} pageSize=${normalized.pageSize} rows=${orders.length} total=${total}`);
+    return {
+      users,
+      prList: [],
+      inventory,
+      drafts: [],
+      orders,
+      auditLog: [],
+      companyProfile: mapCompanyProfileRow(profile) || {},
+      recordsPage: true,
+      page: normalized.page,
+      pageSize: normalized.pageSize,
+      total,
+      totalPages: Math.max(1, Math.ceil(total / normalized.pageSize)),
+      summary: recordsSummary(d, normalized.appDate)
+    };
+  }
+
+  function loadRecordsPageAsync(options = {}) {
+    return new Promise((resolve) => {
+      setImmediate(() => {
+        try {
+          resolve(loadRecordsPage(options));
+        } catch (err) {
+          console.error('[STORAGE] Failed to load records page:', err.message);
+          resolve({ users: [], prList: [], inventory: [], drafts: [], orders: [], auditLog: [], companyProfile: {}, recordsPage: true, page: 0, pageSize: 50, total: 0, totalPages: 1 });
+        }
+      });
+    });
+  }
+
+  function loadAnalysisData() {
+    const startedAt = Date.now();
+    ensureInitialized();
+    if (!Database) {
+      const legacyData = loadFromLegacyFile();
+      return { ...legacyData, auditLog: [], drafts: [] };
+    }
+
+    const d = openDb();
+    const users = d.prepare('SELECT * FROM users ORDER BY record_order').all().map(mapUserRow);
     const prList = d.prepare('SELECT * FROM pr_contacts ORDER BY record_order').all().map((row) => {
       const item = {
         id: row.id,
@@ -701,64 +1497,316 @@ function createStorage({ userDataPath, legacyFilePath }) {
       if (row.hospital_present) item.hospital = row.hospital;
       return item;
     });
-
-    const inventory = d.prepare('SELECT * FROM inventory ORDER BY record_order').all().map((row) => ({
-      id: row.id,
-      syncId: row.uuid,
-      branchId: row.branch_id,
-      syncStatus: row.sync_status,
-      name: row.name,
-      category: row.category,
-      price: row.price
-    }));
-
+    const inventory = d.prepare('SELECT * FROM inventory ORDER BY record_order').all().map(mapInventoryRow);
     const serviceStmt = d.prepare('SELECT * FROM order_services WHERE order_pk = ? ORDER BY line_index');
-    const orders = d.prepare('SELECT * FROM orders ORDER BY record_order').all().map((row) => {
-      const order = {
+    const orders = d.prepare('SELECT * FROM orders ORDER BY date DESC, time DESC, record_order DESC').all().map((row) => mapOrderRow(row, serviceStmt));
+    const expenses = loadExpensesFromDb(d);
+    const profile = d.prepare('SELECT * FROM company_profile WHERE id = 1').get();
+    console.log(`[PERF] storage.loadAnalysisData completed: ${Date.now() - startedAt}ms orders=${orders.length} prList=${prList.length} inventory=${inventory.length} expenses=${expenses.length}`);
+    return {
+      users,
+      prList,
+      inventory,
+      drafts: [],
+      orders,
+      expenses,
+      auditLog: [],
+      companyProfile: mapCompanyProfileRow(profile) || {},
+      analysisOnly: true
+    };
+  }
+
+  function loadAnalysisDataAsync() {
+    return new Promise((resolve) => {
+      setImmediate(() => {
+        try {
+          resolve(loadAnalysisData());
+        } catch (err) {
+          console.error('[STORAGE] Failed to load analysis data:', err.message);
+          resolve({ users: [], prList: [], inventory: [], drafts: [], orders: [], expenses: [], auditLog: [], companyProfile: {}, analysisOnly: true });
+        }
+      });
+    });
+  }
+
+  function loadClinicalServicesData() {
+    ensureInitialized();
+    if (!Database) {
+      const legacyData = loadFromLegacyFile();
+      const clinical = legacyData.clinicalServices || {};
+      return {
+        specialists: Array.isArray(clinical.specialists) ? clinical.specialists : [],
+        deletedSpecialistIds: Array.isArray(clinical.deletedSpecialistIds) ? clinical.deletedSpecialistIds : [],
+        records: Array.isArray(clinical.records) ? clinical.records : [],
+        drafts: Array.isArray(clinical.drafts) ? clinical.drafts : [],
+        companyProfile: legacyData.companyProfile || {},
+        moduleData: true,
+        moduleName: 'clinical-services',
+        moduleKeys: ['clinicalServices', 'companyProfile']
+      };
+    }
+
+    const d = openDb();
+    const profile = d.prepare('SELECT * FROM company_profile WHERE id = 1').get();
+    const deletedSetting = d.prepare("SELECT value_json FROM clinical_settings WHERE key = ?").get('deletedSpecialistIds');
+    const deletedSpecialistIds = parseJsonValue(deletedSetting && deletedSetting.value_json, []);
+    const specialists = d.prepare('SELECT * FROM clinical_specialists ORDER BY record_order').all().map((row) => ({
+      id: row.id,
+      name: row.name,
+      status: row.status,
+      ...(parseJsonValue(row.config_json, {}) || {})
+    }));
+    const records = d.prepare('SELECT * FROM clinical_billing_records ORDER BY date DESC, time DESC, record_order DESC').all().map((row) => ({
+      ...parseJsonValue(row.order_json, {}),
+      id: row.id,
+      specialistId: row.specialist_id,
+      receiptNumber: row.receipt_number || (parseJsonValue(row.order_json, {}) || {}).receiptNumber
+    }));
+    const drafts = d.prepare('SELECT * FROM clinical_drafts ORDER BY record_order').all().map((row) => ({
+      ...parseJsonValue(row.draft_json, {}),
+      id: row.id,
+      specialistId: row.specialist_id,
+      patientName: row.patient_name,
+      pid: row.pid,
+      lastSaved: row.last_saved,
+      billingStep: row.billing_step
+    }));
+    return {
+      specialists,
+      deletedSpecialistIds: Array.isArray(deletedSpecialistIds) ? deletedSpecialistIds : [],
+      records,
+      drafts,
+      companyProfile: mapCompanyProfileRow(profile) || {},
+      moduleData: true,
+      moduleName: 'clinical-services',
+      moduleKeys: ['clinicalServices', 'companyProfile']
+    };
+  }
+
+  function saveClinicalServicesData(data = {}) {
+    ensureInitialized();
+    const payload = data || {};
+    if (!Database) {
+      const legacyData = loadFromLegacyFile();
+      atomicWriteJson(legacyFilePath, {
+        appData: {
+          ...legacyData,
+          clinicalServices: {
+            specialists: Array.isArray(payload.specialists) ? payload.specialists : [],
+            deletedSpecialistIds: Array.isArray(payload.deletedSpecialistIds) ? payload.deletedSpecialistIds : [],
+            records: Array.isArray(payload.records) ? payload.records : [],
+            drafts: Array.isArray(payload.drafts) ? payload.drafts : []
+          }
+        }
+      });
+      return { success: true };
+    }
+
+    const d = openDb();
+    const specialists = Array.isArray(payload.specialists) ? payload.specialists : [];
+    const deletedSpecialistIds = Array.isArray(payload.deletedSpecialistIds) ? payload.deletedSpecialistIds : [];
+    const records = Array.isArray(payload.records) ? payload.records : [];
+    const drafts = Array.isArray(payload.drafts) ? payload.drafts : [];
+    const now = nowIso();
+    const insertSpecialist = d.prepare(`INSERT INTO clinical_specialists (id, name, status, config_json, record_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`);
+    const upsertSetting = d.prepare(`INSERT INTO clinical_settings (key, value_json, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`);
+    const insertRecord = d.prepare(`INSERT INTO clinical_billing_records (id, specialist_id, order_json, date, time, receipt_number, record_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+    const insertDraft = d.prepare(`INSERT INTO clinical_drafts (id, specialist_id, draft_json, patient_name, pid, last_saved, billing_step, record_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+    const tx = d.transaction(() => {
+      d.prepare('DELETE FROM clinical_billing_records').run();
+      d.prepare('DELETE FROM clinical_drafts').run();
+      d.prepare('DELETE FROM clinical_specialists').run();
+      upsertSetting.run('deletedSpecialistIds', JSON.stringify(deletedSpecialistIds), now);
+      specialists.forEach((specialist, index) => {
+        const id = String(specialist.id || `specialist-${index + 1}`);
+        const config = { ...specialist };
+        delete config.id;
+        delete config.name;
+        delete config.status;
+        insertSpecialist.run(id, specialist.name || id, specialist.status || 'Active', JSON.stringify(config), index, now, now);
+      });
+      records.forEach((record, index) => {
+        const id = String(record.id || randomUuid());
+        insertRecord.run(
+          id,
+          String(record.specialistId || ''),
+          JSON.stringify({ ...record, id }),
+          record.date ? String(record.date) : '',
+          record.time ? String(record.time) : '',
+          record.receiptNumber ? String(record.receiptNumber) : '',
+          index,
+          now,
+          now
+        );
+      });
+      drafts.forEach((draft, index) => {
+        const id = String(draft.id || draft.pid || randomUuid());
+        insertDraft.run(
+          id,
+          String(draft.specialistId || ''),
+          JSON.stringify({ ...draft, id }),
+          draft.patientName || '',
+          draft.pid || '',
+          draft.lastSaved ? String(draft.lastSaved) : '',
+          Number(draft.billingStep || 1),
+          index,
+          now,
+          now
+        );
+      });
+    });
+    tx();
+    return { success: true };
+  }
+  function loadModuleData(moduleName = "", options = {}) {
+    const startedAt = Date.now();
+    ensureInitialized();
+    if (!Database) {
+      const legacyData = loadFromLegacyFile();
+      return { ...legacyData, moduleData: true, moduleName };
+    }
+
+    const d = openDb();
+    const moduleKey = String(moduleName || "").toLowerCase();
+    const serviceStmt = d.prepare('SELECT * FROM order_services WHERE order_pk = ? ORDER BY line_index');
+    const users = d.prepare('SELECT * FROM users ORDER BY record_order').all().map(mapUserRow);
+    const profile = d.prepare('SELECT * FROM company_profile WHERE id = 1').get();
+    const result = {
+      users,
+      prList: [],
+      inventory: [],
+      drafts: [],
+      orders: [],
+      expenses: [],
+      auditLog: [],
+      companyProfile: mapCompanyProfileRow(profile) || {},
+      moduleData: true,
+      moduleName: moduleKey,
+      moduleKeys: ['users', 'companyProfile']
+    };
+
+    const loadPrList = () => d.prepare('SELECT * FROM pr_contacts ORDER BY record_order').all().map((row) => {
+      const item = {
         id: row.id,
         syncId: row.uuid,
-        patientSyncId: row.patient_id,
         branchId: row.branch_id,
         syncStatus: row.sync_status,
-        patientName: row.patient_name,
-        pid: row.pid,
-        services: [],
-        total: row.total,
-        status: row.status,
-        referredBy: row.referred_by,
-        date: row.date,
-        time: row.time,
-        staffName: row.staff_name,
-        paymentMethod: row.payment_method,
-        paymentStatus: row.payment_status,
-        amountPaid: row.amount_paid,
-        balance: row.balance
+        name: row.name,
+        phone: row.phone
       };
-      order.services = serviceStmt.all(row.order_pk).map((service) => ({
-        id: service.uuid,
-        syncId: service.uuid,
-        name: service.name,
-        category: service.category,
-        price: service.price
-      }));
-      if (row.discount_present) order.discount = row.discount;
-      if (row.referred_hospital_present) order.referredHospital = row.referred_hospital;
-      if (row.split_payments_present) order.splitPayments = parseJsonValue(row.split_payments_json, null);
-      return order;
+      if (row.hospital_present) item.hospital = row.hospital;
+      return item;
     });
-
-    const auditLog = d.prepare('SELECT * FROM audit_logs ORDER BY record_order').all().map((row) => ({
-      id: row.id,
+    const loadInventory = () => d.prepare('SELECT * FROM inventory ORDER BY record_order').all().map(mapInventoryRow);
+    const loadOrders = () => d.prepare('SELECT * FROM orders ORDER BY date DESC, time DESC, record_order DESC').all().map((row) => mapOrderRow(row, serviceStmt));
+    const loadDrafts = () => d.prepare('SELECT * FROM drafts ORDER BY draft_order').all().map((row) => ({
+      pid: row.pid,
+      patientName: row.patient_name,
+      contact: row.contact,
+      age: row.age,
+      gender: row.gender,
+      referredBy: row.referred_by,
+      referringHospital: row.referring_hospital,
+      selectedServices: parseJsonValue(row.selected_services_json, []),
+      paymentMethod: row.payment_method,
+      paymentStatus: row.payment_status,
+      splitPayments: parseJsonValue(row.split_payments_json, null),
+      lastSaved: row.last_saved,
+      billingStep: row.billing_step,
       syncId: row.uuid,
       branchId: row.branch_id,
-      syncStatus: row.sync_status,
-      timestamp: row.timestamp,
-      user: row.user,
-      role: row.role,
-      action: row.action,
-      details: row.details
+      syncStatus: row.sync_status
     }));
 
+    if (moduleKey === 'billing') {
+      result.prList = loadPrList();
+      result.inventory = loadInventory();
+      result.drafts = loadDrafts();
+      result.orders = loadOrders();
+      result.moduleKeys = ['users', 'prList', 'inventory', 'drafts', 'orders', 'companyProfile'];
+    } else if (moduleKey === 'inventory') {
+      result.inventory = loadInventory();
+      result.orders = loadOrders();
+      result.moduleKeys = ['users', 'inventory', 'orders', 'companyProfile'];
+    } else if (moduleKey === 'pr-management') {
+      result.prList = loadPrList();
+      result.orders = loadOrders();
+      result.moduleKeys = ['users', 'prList', 'orders', 'companyProfile'];
+    } else if (moduleKey === 'clinical-services') {
+      return loadClinicalServicesData();
+    } else if (moduleKey === 'settings') {
+      // users and companyProfile are already loaded.
+    } else if (moduleKey === 'expenses') {
+      result.expenses = loadExpensesFromDb(d);
+      result.orders = loadOrders();
+      result.moduleKeys = ['users', 'expenses', 'orders', 'companyProfile'];
+    } else if (moduleKey === 'drafts') {
+      result.drafts = loadDrafts();
+      result.moduleKeys = ['users', 'drafts', 'companyProfile'];
+    } else {
+      return loadData();
+    }
+
+    console.log(`[PERF] storage.loadModuleData completed: ${Date.now() - startedAt}ms module=${moduleKey} users=${result.users.length} prList=${result.prList.length} inventory=${result.inventory.length} orders=${result.orders.length} drafts=${result.drafts.length} expenses=${result.expenses.length}`);
+    return result;
+  }
+
+  function loadModuleDataAsync(moduleName = "", options = {}) {
+    return new Promise((resolve) => {
+      setImmediate(() => {
+        try {
+          resolve(loadModuleData(moduleName, options));
+        } catch (err) {
+          console.error('[STORAGE] Failed to load module data:', err.message);
+          resolve({ users: [], prList: [], inventory: [], drafts: [], orders: [], expenses: [], auditLog: [], companyProfile: {}, moduleData: true, moduleName });
+        }
+      });
+    });
+  }
+
+  function loadData() {
+    const loadStartedAt = Date.now();
+    ensureInitialized();
+    if (!Database) {
+      const legacyData = loadFromLegacyFile();
+      return { ...legacyData, expenses: Array.isArray(legacyData.expenses) ? legacyData.expenses : loadExpensesJsonCollection() };
+    }
+
+    const d = openDb();
+    logStartupDbStats(d);
+    const usersStartedAt = Date.now();
+    const users = d.prepare('SELECT * FROM users ORDER BY record_order').all().map(mapUserRow);
+    logLoadStep('users loaded', usersStartedAt, `rows=${users.length}`);
+
+    const prStartedAt = Date.now();
+    const prList = d.prepare('SELECT * FROM pr_contacts ORDER BY record_order').all().map((row) => {
+      const item = {
+        id: row.id,
+        syncId: row.uuid,
+        branchId: row.branch_id,
+        syncStatus: row.sync_status,
+        name: row.name,
+        phone: row.phone
+      };
+      if (row.hospital_present) item.hospital = row.hospital;
+      return item;
+    });
+    logLoadStep('pr_contacts loaded', prStartedAt, `rows=${prList.length}`);
+
+    const inventoryStartedAt = Date.now();
+    const inventory = d.prepare('SELECT * FROM inventory ORDER BY record_order').all().map(mapInventoryRow);
+    logLoadStep('inventory loaded', inventoryStartedAt, `rows=${inventory.length}`);
+
+    const ordersStartedAt = Date.now();
+    const serviceStmt = d.prepare('SELECT * FROM order_services WHERE order_pk = ? ORDER BY line_index');
+    const orders = d.prepare('SELECT * FROM orders ORDER BY record_order').all().map((row) => mapOrderRow(row, serviceStmt));
+    logLoadStep('orders loaded', ordersStartedAt, `rows=${orders.length}`);
+
+    const auditStartedAt = Date.now();
+    const auditLog = d.prepare('SELECT * FROM audit_logs ORDER BY record_order').all().map(mapAuditRow);
+    logLoadStep('audit_logs loaded', auditStartedAt, `rows=${auditLog.length}`);
+
+    const draftsStartedAt = Date.now();
     const drafts = d.prepare('SELECT * FROM drafts ORDER BY draft_order').all().map((row) => ({
       syncId: row.uuid,
       branchId: row.branch_id,
@@ -780,8 +1828,17 @@ function createStorage({ userDataPath, legacyFilePath }) {
       lastSaved: row.last_saved,
       billingStep: row.billing_step
     }));
+    logLoadStep('drafts loaded', draftsStartedAt, `rows=${drafts.length}`);
 
+    const profileStartedAt = Date.now();
     const profile = d.prepare('SELECT * FROM company_profile WHERE id = 1').get();
+    logLoadStep('company_profile loaded', profileStartedAt, `rows=${profile ? 1 : 0}`);
+
+    const expensesStartedAt = Date.now();
+    const expenses = loadExpensesFromDb(d);
+    logLoadStep('expenses loaded', expensesStartedAt, `rows=${expenses.length}`);
+
+    logLoadStep('completed', loadStartedAt, `users=${users.length} prList=${prList.length} inventory=${inventory.length} orders=${orders.length} auditLog=${auditLog.length} drafts=${drafts.length} expenses=${expenses.length}`);
     return {
       users,
       prList,
@@ -789,17 +1846,8 @@ function createStorage({ userDataPath, legacyFilePath }) {
       drafts,
       orders,
       auditLog,
-      expenses: loadExpensesFromDb(d),
-      companyProfile: profile ? {
-        syncId: profile.uuid,
-        branchId: profile.branch_id,
-        syncStatus: profile.sync_status,
-        name: profile.name,
-        address: profile.address,
-        email: profile.email,
-        contact: profile.contact,
-        logo: profile.logo
-      } : undefined
+      expenses,
+      companyProfile: mapCompanyProfileRow(profile)
     };
   }
 
@@ -871,7 +1919,7 @@ function createStorage({ userDataPath, legacyFilePath }) {
     const now = options.now || nowIso();
     const preferredId = isUuid(options.preferredId) ? options.preferredId : null;
     const entityId = preferredId || (existing && isUuid(existing.entityId) ? existing.entityId : null) || randomUuid();
-    const changed = !existing || existing.recordHash !== recordHash;
+    const changed = !existing || (existing.recordHash && existing.recordHash !== recordHash);
     const status = changed ? 'pending' : normalizeSyncStatus(existing.syncStatus);
     return {
       entityId,
@@ -1385,10 +2433,11 @@ function createStorage({ userDataPath, legacyFilePath }) {
     return null;
   }
 
-  function writeRelationalData(data) {
+  function writeRelationalData(data, options = {}) {
     const d = openDb();
     const input = data || {};
     const payload = { ...input };
+    const enqueueSync = options.enqueueSync !== false;
     if (!hasOwn(input, 'expenses')) {
       payload.expenses = loadExpensesFromDb(d);
     }
@@ -1475,7 +2524,7 @@ function createStorage({ userDataPath, legacyFilePath }) {
           meta.lastSyncedAt,
           meta.recordHash
         );
-        enqueueIfChanged(d, 'patients', meta, buildPayloadFromRow('patients', {
+        if (enqueueSync) enqueueIfChanged(d, 'patients', meta, buildPayloadFromRow('patients', {
           id: meta.entityId,
           branch_id: meta.branchId,
           pid: patient.pid,
@@ -1502,7 +2551,7 @@ function createStorage({ userDataPath, legacyFilePath }) {
         });
         seen.users.add(key);
         insertUser.run(meta.entityId, domain.username, domain.password, domain.role, domain.fullName, index, meta.branchId, meta.syncStatus, meta.createdAt, meta.updatedAt, meta.lastSyncedAt, meta.recordHash);
-        enqueueIfChanged(d, 'users', meta, buildPayloadFromRow('users', {
+        if (enqueueSync) enqueueIfChanged(d, 'users', meta, buildPayloadFromRow('users', {
           id: meta.entityId,
           branch_id: meta.branchId,
           username: domain.username,
@@ -1524,7 +2573,7 @@ function createStorage({ userDataPath, legacyFilePath }) {
         const meta = resolveMetadata(snapshots.pr_contacts, key, recordHash, { now, preferredId: pr.syncId, branchId: pr.branchId });
         seen.pr_contacts.add(key);
         insertPr.run(pr.id, meta.entityId, pr.name, pr.phone, hasOwn(pr, 'hospital') ? pr.hospital : null, hasOwn(pr, 'hospital') ? 1 : 0, index, meta.branchId, meta.syncStatus, meta.createdAt, meta.updatedAt, meta.lastSyncedAt, meta.recordHash);
-        enqueueIfChanged(d, 'pr_contacts', meta, buildPayloadFromRow('pr_contacts', {
+        if (enqueueSync) enqueueIfChanged(d, 'pr_contacts', meta, buildPayloadFromRow('pr_contacts', {
           uuid: meta.entityId,
           branch_id: meta.branchId,
           id: pr.id,
@@ -1547,7 +2596,7 @@ function createStorage({ userDataPath, legacyFilePath }) {
         const meta = resolveMetadata(snapshots.inventory, key, recordHash, { now, preferredId: item.syncId, branchId: item.branchId });
         seen.inventory.add(key);
         insertInventory.run(item.id, meta.entityId, item.name, item.category, item.price, index, meta.branchId, meta.syncStatus, meta.createdAt, meta.updatedAt, meta.lastSyncedAt, meta.recordHash);
-        enqueueIfChanged(d, 'inventory', meta, buildPayloadFromRow('inventory', {
+        if (enqueueSync) enqueueIfChanged(d, 'inventory', meta, buildPayloadFromRow('inventory', {
           uuid: meta.entityId,
           branch_id: meta.branchId,
           id: item.id,
@@ -1633,8 +2682,8 @@ function createStorage({ userDataPath, legacyFilePath }) {
           last_synced_at: meta.lastSyncedAt,
           record_hash: meta.recordHash
         };
-        enqueueIfChanged(d, 'orders', meta, buildPayloadFromRow('orders', orderRowForPayload), now);
-        if (meta.changed) enqueueOrderDerivedJobs(d, orderRowForPayload, meta, now);
+        if (enqueueSync) enqueueIfChanged(d, 'orders', meta, buildPayloadFromRow('orders', orderRowForPayload), now);
+        if (enqueueSync && meta.changed) enqueueOrderDerivedJobs(d, orderRowForPayload, meta, now);
 
         (order.services || []).forEach((service, serviceIndex) => {
           const serviceKey = `${order.id}:${serviceIndex}`;
@@ -1647,7 +2696,7 @@ function createStorage({ userDataPath, legacyFilePath }) {
           });
           seen.order_services.add(serviceKey);
           insertService.run(inserted.lastInsertRowid, order.id, meta.entityId, serviceMeta.entityId, serviceIndex, service.name, service.category, service.price, serviceMeta.branchId, serviceMeta.syncStatus, serviceMeta.createdAt, serviceMeta.updatedAt, serviceMeta.lastSyncedAt, serviceMeta.recordHash);
-          enqueueIfChanged(d, 'order_services', serviceMeta, buildPayloadFromRow('order_services', {
+          if (enqueueSync) enqueueIfChanged(d, 'order_services', serviceMeta, buildPayloadFromRow('order_services', {
             uuid: serviceMeta.entityId,
             order_uuid: meta.entityId,
             order_id: order.id,
@@ -1672,7 +2721,7 @@ function createStorage({ userDataPath, legacyFilePath }) {
         const meta = resolveMetadata(snapshots.audit_logs, key, recordHash, { now, preferredId: log.syncId, branchId: log.branchId });
         seen.audit_logs.add(key);
         insertAudit.run(meta.entityId, domain.legacyId, domain.timestamp, domain.user, domain.role, domain.action, domain.details, index, meta.branchId, meta.syncStatus, meta.createdAt, meta.updatedAt, meta.lastSyncedAt, meta.recordHash);
-        enqueueIfChanged(d, 'audit_logs', meta, buildPayloadFromRow('audit_logs', {
+        if (enqueueSync) enqueueIfChanged(d, 'audit_logs', meta, buildPayloadFromRow('audit_logs', {
           uuid: meta.entityId,
           branch_id: meta.branchId,
           id: domain.legacyId,
@@ -1721,7 +2770,7 @@ function createStorage({ userDataPath, legacyFilePath }) {
           meta.lastSyncedAt,
           meta.recordHash
         );
-        enqueueIfChanged(d, 'drafts', meta, buildPayloadFromRow('drafts', {
+        if (enqueueSync) enqueueIfChanged(d, 'drafts', meta, buildPayloadFromRow('drafts', {
           uuid: meta.entityId,
           branch_id: meta.branchId,
           draft_order: index,
@@ -1756,7 +2805,7 @@ function createStorage({ userDataPath, legacyFilePath }) {
         const meta = resolveMetadata(snapshots.expenses, key, recordHash, { now, preferredId: rawExpense.syncId, branchId: rawExpense.branchId });
         seen.expenses.add(key);
         insertExpense.run(key, meta.entityId, expense.date || now.slice(0, 10), expense.purpose || 'Expense', expense.category || 'Miscellaneous', expense.amount, expense.note || null, expense.createdBy || 'Unknown', expense.createdAt || null, index, meta.branchId, meta.syncStatus, meta.createdAt, meta.updatedAt, meta.lastSyncedAt, meta.recordHash);
-        enqueueIfChanged(d, 'expenses', meta, buildPayloadFromRow('expenses', {
+        if (enqueueSync) enqueueIfChanged(d, 'expenses', meta, buildPayloadFromRow('expenses', {
           uuid: meta.entityId,
           branch_id: meta.branchId,
           id: key,
@@ -1781,7 +2830,7 @@ function createStorage({ userDataPath, legacyFilePath }) {
       const profileMeta = resolveMetadata(snapshots.company_profile, '1', profileHash, { now, preferredId: profile.syncId, branchId: profile.branchId });
       seen.company_profile.add('1');
       insertProfile.run(profileMeta.entityId, profileRecord.name, profileRecord.address, profileRecord.email, profileRecord.contact, profileRecord.logo, profileMeta.branchId, profileMeta.syncStatus, profileMeta.createdAt, profileMeta.updatedAt, profileMeta.lastSyncedAt, profileMeta.recordHash);
-      enqueueIfChanged(d, 'company_profile', profileMeta, buildPayloadFromRow('company_profile', {
+      if (enqueueSync) enqueueIfChanged(d, 'company_profile', profileMeta, buildPayloadFromRow('company_profile', {
         uuid: profileMeta.entityId,
         branch_id: profileMeta.branchId,
         name: profileRecord.name,
@@ -1796,7 +2845,7 @@ function createStorage({ userDataPath, legacyFilePath }) {
         record_hash: profileMeta.recordHash
       }), now);
 
-      enqueueMissingDeletes(d, snapshots, seen, now);
+      if (enqueueSync) enqueueMissingDeletes(d, snapshots, seen, now);
     });
 
     tx();
@@ -1807,14 +2856,60 @@ function createStorage({ userDataPath, legacyFilePath }) {
     }
   }
 
-  function saveData(data) {
+  function mergeModuleSavePayload(data = {}) {
+    if (!data || data.moduleData !== true) return data;
+    const base = loadData();
+    const merged = { ...base };
+    const moduleKeys = new Set(Array.isArray(data.moduleKeys) ? data.moduleKeys : []);
+    FULL_APP_DATA_KEYS.forEach((key) => {
+      if (key === 'auditLog') return;
+      if (moduleKeys.size && !moduleKeys.has(key)) return;
+      if (hasOwn(data, key) && Array.isArray(data[key])) merged[key] = data[key];
+    });
+    if ((!moduleKeys.size || moduleKeys.has('companyProfile')) && data.companyProfile && typeof data.companyProfile === 'object') {
+      merged.companyProfile = data.companyProfile;
+    }
+    if (Array.isArray(data.auditLog) && data.auditLog.length) {
+      const seen = new Set((base.auditLog || []).map((entry) => [
+        entry.syncId || '',
+        entry.id || '',
+        entry.timestamp || '',
+        entry.action || '',
+        entry.details || ''
+      ].join('|')));
+      const additions = data.auditLog.filter((entry) => {
+        const key = [
+          entry && (entry.syncId || ''),
+          entry && (entry.id || ''),
+          entry && (entry.timestamp || ''),
+          entry && (entry.action || ''),
+          entry && (entry.details || '')
+        ].join('|');
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+      merged.auditLog = [...(base.auditLog || []), ...additions];
+    }
+    return merged;
+  }
+
+  function saveData(data, options = {}) {
     ensureInitialized();
-    if (hasOwn(data || {}, 'expenses')) saveExpensesJsonCollection(data.expenses);
+    if (data && data.moduleData === true && String(data.moduleName || '').toLowerCase() === 'clinical-services') {
+      return saveClinicalServicesData(data);
+    }
+    const payload = mergeModuleSavePayload(data || {});
+    if (isUnsafePartialSavePayload(payload || {})) {
+      console.warn(`[SAVE] Skipped unsafe partial save payload; refusing to overwrite relational tables. keys=${Object.keys(payload || {}).join(',')}`);
+      return { success: true, skipped: true, reason: 'partial-payload-protection' };
+    }
+    if (hasOwn(payload || {}, 'expenses')) saveExpensesJsonCollection(payload.expenses);
     if (!Database) {
-      atomicWriteJson(legacyFilePath, { appData: data || {} });
+      atomicWriteJson(legacyFilePath, { appData: payload || {} });
       return { success: true };
     }
-    writeRelationalData(data || {});
+    writeRelationalData(payload || {}, options);
     return { success: true };
   }
 
@@ -1849,6 +2944,210 @@ function createStorage({ userDataPath, legacyFilePath }) {
     }
     saveData(data);
     return { success: true };
+  }
+
+  function appendAuditRow(d, audit = {}, currentUser = {}, now = nowIso()) {
+    const nextId = Number(d.prepare('SELECT COALESCE(MAX(id), 0) + 1 AS id FROM audit_logs').get().id || 1);
+    const nextOrder = Number(d.prepare('SELECT COALESCE(MAX(record_order), -1) + 1 AS record_order FROM audit_logs').get().record_order || 0);
+    const row = {
+      uuid: randomUuid(),
+      id: nextId,
+      timestamp: now,
+      user: currentUser.fullName || currentUser.username || 'Unknown',
+      role: currentUser.role || 'Unknown',
+      action: audit.action || 'UPDATE_RECORD',
+      details: audit.details || '',
+      record_order: nextOrder,
+      branch_id: getBranchId(currentUser.branchId),
+      sync_status: 'pending',
+      created_at: now,
+      updated_at: now,
+      last_synced_at: null
+    };
+    row.record_hash = hashRecord(auditDomain({ id: row.id, timestamp: row.timestamp, user: row.user, role: row.role, action: row.action, details: row.details }));
+    d.prepare(`
+      INSERT INTO audit_logs (
+        uuid, id, timestamp, user, role, action, details, record_order, branch_id, sync_status,
+        created_at, updated_at, last_synced_at, record_hash
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(row.uuid, row.id, row.timestamp, row.user, row.role, row.action, row.details, row.record_order, row.branch_id, row.sync_status, row.created_at, row.updated_at, row.last_synced_at, row.record_hash);
+    enqueueSyncJob(d, 'audit_logs', row.uuid, 'CREATE', buildPayloadFromRow('audit_logs', row), now);
+    return mapAuditRow(row);
+  }
+
+  function orderHashFromRow(row) {
+    return hashRecord(orderDomain({
+      id: row.id,
+      patientName: row.patient_name,
+      pid: row.pid,
+      discount: row.discount_present ? row.discount : undefined,
+      total: row.total,
+      status: row.status,
+      referredBy: row.referred_by,
+      referredHospital: row.referred_hospital_present ? row.referred_hospital : undefined,
+      date: row.date,
+      time: row.time,
+      staffName: row.staff_name,
+      paymentMethod: row.payment_method,
+      paymentStatus: row.payment_status,
+      amountPaid: row.amount_paid,
+      balance: row.balance,
+      splitPayments: row.split_payments_present ? parseJsonValue(row.split_payments_json, null) : undefined
+    }));
+  }
+
+  function enqueueUpdatedOrder(d, row, now) {
+    const action = row.last_synced_at ? 'UPDATE' : 'CREATE';
+    enqueueSyncJob(d, 'orders', row.uuid, action, buildPayloadFromRow('orders', row), now);
+    enqueueOrderDerivedJobs(d, row, {
+      entityId: row.uuid,
+      branchId: row.branch_id,
+      action,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+      lastSyncedAt: row.last_synced_at,
+      recordHash: row.record_hash
+    }, now);
+  }
+
+  function updateRecordOrder(payload = {}) {
+    ensureInitialized();
+    if (!Database) return { success: false, error: 'SQLite storage is unavailable.' };
+    const order = payload.order || {};
+    const audit = payload.audit || {};
+    const currentUser = payload.currentUser || {};
+    const id = String(order.id || '');
+    if (!id) return { success: false, error: 'Record id is required.' };
+    const d = openDb();
+    const now = nowIso();
+    let updatedOrder = null;
+    let auditRow = null;
+    const tx = d.transaction(() => {
+      const existing = d.prepare('SELECT * FROM orders WHERE id = ?').get(id);
+      if (!existing) throw new Error('Record not found.');
+      const splitPayments = order.paymentMethod === 'split' ? (order.splitPayments || { cash: 0, pos: 0, transfer: 0 }) : null;
+      d.prepare(`
+        UPDATE orders
+        SET status = ?, payment_method = ?, payment_status = ?, amount_paid = ?, balance = ?,
+            split_payments_json = ?, split_payments_present = ?, split_cash = ?, split_pos = ?, split_transfer = ?,
+            sync_status = 'pending', updated_at = ?
+        WHERE id = ?
+      `).run(
+        order.status || existing.status,
+        order.paymentMethod || existing.payment_method,
+        order.paymentStatus || existing.payment_status,
+        normalizeNumber(order.amountPaid),
+        normalizeNumber(order.balance),
+        splitPayments ? JSON.stringify(splitPayments) : null,
+        splitPayments ? 1 : 0,
+        splitPayments ? normalizeNumber(splitPayments.cash) : null,
+        splitPayments ? normalizeNumber(splitPayments.pos) : null,
+        splitPayments ? normalizeNumber(splitPayments.transfer) : null,
+        now,
+        id
+      );
+      const row = d.prepare('SELECT * FROM orders WHERE id = ?').get(id);
+      row.record_hash = orderHashFromRow(row);
+      d.prepare('UPDATE orders SET record_hash = ? WHERE order_pk = ?').run(row.record_hash, row.order_pk);
+      enqueueUpdatedOrder(d, row, now);
+      auditRow = appendAuditRow(d, audit, currentUser, now);
+      const serviceStmt = d.prepare('SELECT * FROM order_services WHERE order_pk = ? ORDER BY line_index');
+      updatedOrder = mapOrderRow(row, serviceStmt);
+    });
+    try {
+      tx();
+      return { success: true, order: updatedOrder, audit: auditRow };
+    } catch (error) {
+      return { success: false, error: error.message };
+    }
+  }
+
+  function deleteRecordOrder(payload = {}) {
+    ensureInitialized();
+    if (!Database) return { success: false, error: 'SQLite storage is unavailable.' };
+    const id = String(payload.id || '');
+    if (!id) return { success: false, error: 'Record id is required.' };
+    const audit = payload.audit || {};
+    const currentUser = payload.currentUser || {};
+    const d = openDb();
+    const now = nowIso();
+    let deleted = null;
+    let auditRow = null;
+    const tx = d.transaction(() => {
+      const row = d.prepare('SELECT * FROM orders WHERE id = ?').get(id);
+      if (!row) throw new Error('Record not found.');
+      const services = d.prepare('SELECT * FROM order_services WHERE order_pk = ?').all(row.order_pk);
+      services.forEach((service) => {
+        enqueueDelete(d, 'order_services', {
+          entityId: service.uuid,
+          branchId: service.branch_id,
+          recordHash: service.record_hash
+        }, now);
+      });
+      enqueueDelete(d, 'orders', {
+        entityId: row.uuid,
+        branchId: row.branch_id,
+        recordHash: row.record_hash
+      }, now);
+      d.prepare('DELETE FROM order_services WHERE order_pk = ?').run(row.order_pk);
+      d.prepare('DELETE FROM orders WHERE order_pk = ?').run(row.order_pk);
+      auditRow = appendAuditRow(d, audit, currentUser, now);
+      deleted = { id: row.id, syncId: row.uuid, patientName: row.patient_name, pid: row.pid };
+    });
+    try {
+      tx();
+      return { success: true, deleted, audit: auditRow };
+    } catch (error) {
+      return { success: false, error: error.message };
+    }
+  }
+
+  function createUserAccount(payload = {}) {
+    ensureInitialized();
+    if (!Database) return { success: false, error: 'SQLite storage is unavailable.' };
+    const user = payload.user || {};
+    const audit = payload.audit || {};
+    const currentUser = payload.currentUser || user;
+    const username = String(user.username || '').trim();
+    if (!username) return { success: false, error: 'Username is required.' };
+    const d = openDb();
+    const now = nowIso();
+    let createdUser = null;
+    let auditRow = null;
+    const tx = d.transaction(() => {
+      const existing = d.prepare('SELECT id FROM users WHERE lower(username) = lower(?)').get(username);
+      if (existing) throw new Error('This username already exists. Please choose a different one.');
+      const nextOrder = Number(d.prepare('SELECT COALESCE(MAX(record_order), -1) + 1 AS record_order FROM users').get().record_order || 0);
+      const row = {
+        id: randomUuid(),
+        username,
+        password: String(user.password || ''),
+        role: String(user.role || 'Staff'),
+        full_name: String(user.fullName || user.full_name || username),
+        record_order: nextOrder,
+        branch_id: getBranchId(user.branchId),
+        sync_status: 'pending',
+        created_at: now,
+        updated_at: now,
+        last_synced_at: null
+      };
+      row.record_hash = hashRecord(userDomain({ username: row.username, password: row.password, role: row.role, fullName: row.full_name }));
+      d.prepare(`
+        INSERT INTO users (
+          id, username, password, role, full_name, record_order, branch_id, sync_status,
+          created_at, updated_at, last_synced_at, record_hash
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(row.id, row.username, row.password, row.role, row.full_name, row.record_order, row.branch_id, row.sync_status, row.created_at, row.updated_at, row.last_synced_at, row.record_hash);
+      enqueueSyncJob(d, 'users', row.id, 'CREATE', buildPayloadFromRow('users', row), now);
+      auditRow = appendAuditRow(d, audit, currentUser, now);
+      createdUser = mapUserRow(row);
+    });
+    try {
+      tx();
+      return { success: true, user: createdUser, audit: auditRow };
+    } catch (error) {
+      return { success: false, error: error.message };
+    }
   }
 
   function activeQueueExists(d, entityType, entityId) {
@@ -2131,6 +3430,7 @@ function createStorage({ userDataPath, legacyFilePath }) {
   }
 
   function getSyncStatus() {
+    const startedAt = Date.now();
     ensureInitialized();
     if (!Database) {
       return {
@@ -2164,6 +3464,7 @@ function createStorage({ userDataPath, legacyFilePath }) {
 
     const queueSize = queue.PENDING + queue.PROCESSING + queue.FAILED;
     const failedRecords = recordCounts.failed + queue.FAILED;
+    console.log(`[PERF] storage.getSyncStatus completed: ${Date.now() - startedAt}ms queue=${queueSize} pendingRecords=${recordCounts.pending + queue.PENDING} failedRecords=${failedRecords}`);
     return {
       branchId: DEFAULT_BRANCH_ID,
       queueSize,
@@ -2178,9 +3479,68 @@ function createStorage({ userDataPath, legacyFilePath }) {
     };
   }
 
+  function getSyncQueueStatus() {
+    const startedAt = Date.now();
+    ensureInitialized();
+    if (!Database) {
+      return {
+        branchId: DEFAULT_BRANCH_ID,
+        queueSize: 0,
+        pendingRecords: 0,
+        failedRecords: 0,
+        syncingRecords: 0,
+        lastSuccessfulSync: null,
+        lastSyncError: null,
+        queue: { PENDING: 0, PROCESSING: 0, SYNCED: 0, FAILED: 0 },
+        records: null,
+        queueOnly: true,
+        health: 'disabled'
+      };
+    }
+    const d = openDb();
+    const queueRows = d.prepare('SELECT status, COUNT(*) AS count FROM sync_queue GROUP BY status').all();
+    const queue = { PENDING: 0, PROCESSING: 0, SYNCED: 0, FAILED: 0 };
+    queueRows.forEach((row) => {
+      queue[normalizeQueueStatus(row.status)] = row.count;
+    });
+    const queueSize = queue.PENDING + queue.PROCESSING + queue.FAILED;
+    const failedRecords = queue.FAILED;
+    console.log(`[PERF] storage.getSyncQueueStatus completed: ${Date.now() - startedAt}ms queue=${queueSize} failedRecords=${failedRecords}`);
+    return {
+      branchId: DEFAULT_BRANCH_ID,
+      queueSize,
+      pendingRecords: queue.PENDING,
+      failedRecords,
+      syncingRecords: queue.PROCESSING,
+      lastSuccessfulSync: getSyncStateValue(d, 'last_successful_sync'),
+      lastSyncError: getSyncStateValue(d, 'last_sync_error'),
+      queue,
+      records: null,
+      queueOnly: true,
+      health: failedRecords > 0 ? 'degraded' : (queueSize > 0 ? 'pending' : 'healthy')
+    };
+  }
+
   return {
     loadData,
     loadDataAsync,
+    loadStartupData,
+    loadStartupDataAsync,
+    loadAuditPage,
+    loadAuditPageAsync,
+    loadDashboardData,
+    loadDashboardDataAsync,
+    loadModuleData,
+    loadModuleDataAsync,
+    searchPatients,
+    searchPatientsAsync,
+    loadRecordsPage,
+    loadRecordsPageAsync,
+    updateRecordOrder,
+    deleteRecordOrder,
+    createUserAccount,
+    loadAnalysisData,
+    loadAnalysisDataAsync,
     saveData,
     saveDataAsync,
     saveDataSync,
@@ -2195,7 +3555,8 @@ function createStorage({ userDataPath, legacyFilePath }) {
     markSyncJobSynced,
     markSyncJobFailed,
     recordSyncConflict,
-    getSyncStatus
+    getSyncStatus,
+    getSyncQueueStatus
   };
 }
 

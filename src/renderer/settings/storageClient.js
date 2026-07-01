@@ -6,7 +6,10 @@ function getElectronAPI(electronAPI = globalThis.window && globalThis.window.ele
 }
 
 async function loadSettingsData(electronAPI) {
-  const data = await getElectronAPI(electronAPI).loadData();
+  const api = getElectronAPI(electronAPI);
+  const data = typeof api.loadModuleData === "function"
+    ? await api.loadModuleData("settings")
+    : await api.loadData();
   return {
     users: data.users || [],
     prList: data.prList || [],
@@ -14,7 +17,10 @@ async function loadSettingsData(electronAPI) {
     drafts: data.drafts || [],
     orders: data.orders || [],
     auditLog: data.auditLog || [],
-    companyProfile: data.companyProfile || {}
+    companyProfile: data.companyProfile || {},
+    moduleData: data.moduleData === true,
+    moduleName: data.moduleName || "settings",
+    moduleKeys: data.moduleKeys || ["users", "companyProfile"]
   };
 }
 

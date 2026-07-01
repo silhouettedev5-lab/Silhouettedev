@@ -24,6 +24,7 @@ const {
 } = require("./expenseLogic");
 const { loadExpenseData, saveExpenseData } = require("./storageClient");
 const { AssemblyLoader } = require("../shared/CardComponents");
+const { ResponsiveTableContainer } = require("../shared/ResponsiveTableContainer");
 
 const h = React.createElement;
 
@@ -188,7 +189,7 @@ function ExpenseHistory({ rows, isAdmin, onView, onEdit, onDelete }) {
       h("div", null, h("h3", null, "Expense History"), h("p", null, "Historical records and backdated entries")),
       h("span", null, `${rows.length} record${rows.length === 1 ? "" : "s"}`)
     ),
-    h("div", { className: "expense-table-wrap" },
+    h(ResponsiveTableContainer, { className: "expense-table-wrap", label: "Expense history table" },
       rows.length === 0 ? h("div", { className: "module-empty" }, "No expense records found for the selected filter.") :
         h("table", { className: "module-table expense-table" },
           h("thead", null, h("tr", null,
@@ -257,6 +258,7 @@ function ExpenseAnalyticsStrip({ expenses, orders }) {
 function ReactExpensesModule({ currentUser, electronAPI, initialData }) {
   const [data, setData] = React.useState(initialData || null);
   const [loading, setLoading] = React.useState(!initialData);
+  const [refreshing, setRefreshing] = React.useState(false);
   const [error, setError] = React.useState("");
   const [selectedDate, setSelectedDate] = React.useState(todayString());
   const [range, setRange] = React.useState({ start: "", end: "" });
@@ -264,21 +266,32 @@ function ReactExpensesModule({ currentUser, electronAPI, initialData }) {
   const [preview, setPreview] = React.useState(null);
   const [deleteTarget, setDeleteTarget] = React.useState(null);
   const user = currentUser || { fullName: "React Shell User", role: "Staff" };
+  const hasLoadedRef = React.useRef(Boolean(initialData));
+  const loadRequestRef = React.useRef(0);
 
   async function load() {
     if (initialData) {
       setData({ ...initialData, expenses: initialData.expenses || [] });
       setLoading(false);
+      hasLoadedRef.current = true;
       return;
     }
-    setLoading(true);
+    const requestId = ++loadRequestRef.current;
+    if (hasLoadedRef.current) setRefreshing(true);
+    else setLoading(true);
     setError("");
     try {
-      setData(await loadExpenseData(electronAPI));
+      const nextData = await loadExpenseData(electronAPI);
+      if (requestId !== loadRequestRef.current) return;
+      setData(nextData);
+      hasLoadedRef.current = true;
     } catch (err) {
-      setError(err.message || "Unable to load expenses.");
+      if (requestId === loadRequestRef.current) setError(err.message || "Unable to load expenses.");
     } finally {
-      setLoading(false);
+      if (requestId === loadRequestRef.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }
 
@@ -345,8 +358,8 @@ function ReactExpensesModule({ currentUser, electronAPI, initialData }) {
     setPreview(null);
   }
 
-  if (loading) return h(AssemblyLoader, { className: "react-module", panels: 8 });
-  if (error) return h("section", { className: "react-placeholder-view" }, h("h2", null, "Expenses"), h("p", null, error), h("button", { type: "button", className: "react-secondary-button", onClick: () => setError("") }, "Dismiss"));
+  if (loading && !data) return h(AssemblyLoader, { className: "react-module", panels: 8 });
+  if (error && !data) return h("section", { className: "react-placeholder-view" }, h("h2", null, "Expenses"), h("p", null, error), h("button", { type: "button", className: "react-secondary-button", onClick: () => setError("") }, "Dismiss"));
   if (!canViewExpenses(user)) return h("section", { className: "react-placeholder-view" }, h("h2", null, "Expenses"), h("p", null, "Access Denied: You do not have permission to view expenses."));
 
   const expenses = data.expenses || [];
@@ -364,9 +377,12 @@ function ReactExpensesModule({ currentUser, electronAPI, initialData }) {
         h("button", { type: "button", className: "react-secondary-button", onClick: () => openExport("csv") }, "CSV"),
         h("button", { type: "button", className: "react-secondary-button", onClick: () => openExport("excel") }, "Excel"),
         h("button", { type: "button", className: "react-secondary-button", onClick: () => openExport("print") }, "Printable Report"),
-        h("button", { type: "button", className: "react-secondary-button", onClick: () => setSelectedDate(todayString()) }, "Today")
+        h("button", { type: "button", className: "react-secondary-button", onClick: () => setSelectedDate(todayString()) }, "Today"),
+        refreshing ? h("span", { className: "module-muted", role: "status" }, "Updating...") : null,
+        h("button", { type: "button", className: "react-secondary-button", onClick: load, disabled: refreshing }, "Refresh")
       )
     ),
+    error ? h("div", { className: "module-error" }, error) : null,
     h("div", { className: "expense-summary-grid" },
       h(ExpenseSummaryCard, { label: "Today's Expenses", value: formatCurrency(summary.today), subtext: selectedDate, index: 0 }),
       h(ExpenseSummaryCard, { label: "Weekly Expenses", value: formatCurrency(summary.weekly), subtext: "Current week", index: 1 }),

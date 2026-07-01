@@ -5,6 +5,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const Database = require("better-sqlite3");
 
 const { createStorage, LOCAL_SCHEMA_VERSION } = require("../../storage");
 const { CloudSyncEngine } = require("../../src/main/sync/syncEngine");
@@ -98,6 +99,45 @@ test("local SQLite sync migration adds UUID metadata and queues changed records"
   assert.notEqual(userJob.payload.data.password_hash, "pass");
 });
 
+test("local SQLite sync migration skips backfills after user_version is current", () => {
+  const storage = tempStorage();
+  assert.equal(storage.saveData(sampleData()).success, true);
+  const dbPath = storage.getDatabasePath();
+  storage.closeDb();
+
+  const db = new Database(dbPath);
+  try {
+    assert.equal(db.pragma("user_version", { simple: true }), LOCAL_SCHEMA_VERSION);
+    db.prepare("UPDATE audit_logs SET uuid = NULL WHERE id = 1").run();
+  } finally {
+    db.close();
+  }
+
+  const logs = [];
+  const originalLog = console.log;
+  console.log = (...args) => logs.push(args.join(" "));
+  try {
+    storage.loadData();
+  } finally {
+    console.log = originalLog;
+    storage.closeDb();
+  }
+
+  const reopened = new Database(dbPath, { readonly: true, fileMustExist: true });
+  try {
+    assert.equal(reopened.prepare("SELECT uuid FROM audit_logs WHERE id = 1").get().uuid, null);
+    assert.equal(
+      reopened.prepare("SELECT value FROM sync_state WHERE key = 'local_sync_migration_status'").get().value,
+      "completed"
+    );
+  } finally {
+    reopened.close();
+  }
+
+  assert.ok(logs.some((line) => line.includes("[MIGRATION] Already completed")));
+  assert.ok(logs.some((line) => line.includes("[MIGRATION] Skipped")));
+});
+
 test("sync engine processes queued jobs asynchronously without cloud network dependency in tests", async () => {
   const storage = tempStorage();
   storage.saveData(sampleData());
@@ -143,6 +183,30 @@ test("partial module saves preserve existing SQLite expenses when expenses are o
   assert.equal(loaded.inventory.length, 2);
   assert.equal(loaded.expenses.length, 1);
   assert.equal(loaded.expenses[0].id, "EXP-001");
+});
+
+test("lightweight module saves only update loaded collections", () => {
+  const storage = tempStorage();
+  const data = sampleData();
+  storage.saveData(data);
+
+  const settingsData = storage.loadModuleData("settings");
+  assert.deepEqual(settingsData.moduleKeys, ["users", "companyProfile"]);
+  assert.equal(settingsData.orders.length, 0);
+  settingsData.users = [
+    ...settingsData.users,
+    { username: "staff", password: "pass", role: "Staff", fullName: "Staff User" }
+  ];
+  settingsData.companyProfile = { ...settingsData.companyProfile, contact: "0900" };
+
+  storage.saveData(settingsData);
+  const loaded = storage.loadData();
+  assert.equal(loaded.users.length, 2);
+  assert.equal(loaded.companyProfile.contact, "0900");
+  assert.equal(loaded.prList.length, 1);
+  assert.equal(loaded.inventory.length, 1);
+  assert.equal(loaded.orders.length, 1);
+  assert.equal(loaded.expenses.length, 1);
 });
 
 test("local schema version is exported for migration checks", () => {

@@ -9,10 +9,15 @@ function getElectronAPI(electronAPI = globalThis.window && globalThis.window.ele
 
 async function loadDraftsData(electronAPI) {
   const api = getElectronAPI(electronAPI);
-  const data = await api.loadData();
+  const data = typeof api.loadModuleData === "function"
+    ? await api.loadModuleData("drafts")
+    : await api.loadData();
   return {
     ...data,
-    drafts: data.drafts || []
+    drafts: data.drafts || [],
+    moduleData: data.moduleData === true,
+    moduleName: data.moduleName || "drafts",
+    moduleKeys: data.moduleKeys || ["users", "drafts", "companyProfile"]
   };
 }
 

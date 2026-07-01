@@ -1,13 +1,18 @@
 "use strict";
 
 function toDateString(value) {
-  return new Date(value).toISOString().split("T")[0];
+  if (value == null || value === "") return "";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? "" : date.toISOString().split("T")[0];
 }
 
 function normalizeOrder(order) {
+  if (!order || typeof order !== "object") {
+    return { services: [] };
+  }
   return {
     ...order,
-    services: Array.isArray(order && order.services) ? order.services : []
+    services: Array.isArray(order?.services) ? order.services : []
   };
 }
 
@@ -21,11 +26,11 @@ function getServicePrice(service) {
 }
 
 function sortOrders(orders) {
-  return [...(orders || [])].sort((a, b) => new Date(b.date) - new Date(a.date));
+  return [...(orders || [])].sort((a, b) => new Date(b?.date || 0) - new Date(a?.date || 0));
 }
 
 function filterOrders(orders, filters = {}, recordsViewDate = new Date()) {
-  let filtered = [...(orders || [])].map(normalizeOrder);
+  let filtered = [...(orders || [])].filter(Boolean).map(normalizeOrder);
 
   if (filters.filterType === "date" && filters.date) {
     filtered = filtered.filter((order) => toDateString(order.date) === filters.date);
@@ -62,27 +67,27 @@ function filterOrders(orders, filters = {}, recordsViewDate = new Date()) {
 function searchOrders(orders, query) {
   const q = String(query || "").toLowerCase().trim();
   if (!q) return [...(orders || [])];
-  return (orders || []).filter((order) => {
+  return (orders || []).filter(Boolean).filter((order) => {
     const haystack = [
-      order.patientName,
-      order.pid,
-      order.phone,
-      order.contact,
-      order.referredBy,
-      order.hospital,
-      order.referringHospital,
-      order.referredHospital,
-      order.staffName,
-      toDateString(order.date)
+      order?.patientName,
+      order?.pid,
+      order?.phone,
+      order?.contact,
+      order?.referredBy,
+      order?.hospital,
+      order?.referringHospital,
+      order?.referredHospital,
+      order?.staffName,
+      toDateString(order?.date)
     ].filter(Boolean).map((value) => String(value).toLowerCase());
     return haystack.some((value) => value.includes(q));
   });
 }
 
 function addRowNumbers(records) {
-  return (records || []).map((order, index) => ({
+  return (records || []).filter(Boolean).map((order, index) => ({
     ...order,
-    displayLabel: `${index + 1}. ${order.patientName || "Unknown Patient"}`
+    displayLabel: `${index + 1}. ${order?.patientName || "Unknown Patient"}`
   }));
 }
 
@@ -99,12 +104,12 @@ function calculateRecordSummary(orders, appDate = new Date()) {
   let yearlyRecordsValue = 0;
   let totalRecordsValue = 0;
 
-  (orders || []).forEach((order) => {
-    const orderDate = new Date(order.date);
-    const orderDateString = toDateString(order.date);
+  (orders || []).filter(Boolean).forEach((order) => {
+    const orderDate = new Date(order?.date);
+    const orderDateString = toDateString(order?.date);
     const orderMonth = orderDate.getMonth();
     const orderYear = orderDate.getFullYear();
-    const orderValue = order.total || 0;
+    const orderValue = order?.total || 0;
     totalRecordsValue += orderValue;
     if (orderDateString === todayString) todaysRecords++;
     if (orderMonth === currentMonth && orderYear === currentYear) {
@@ -174,19 +179,19 @@ function prepareDeleteRecord(orders, id, user) {
     return { ok: false, reason: "permission", message: "Only admins and staff can delete patient records." };
   }
   const normalizedId = String(id);
-  const record = (orders || []).find((order) => String(order.id) === normalizedId);
+  const record = (orders || []).find((order) => String(order?.id) === normalizedId);
   if (!record) {
     return { ok: false, reason: "not-found", message: "Record not found." };
   }
   return {
     ok: true,
     record,
-    nextOrders: (orders || []).filter((order) => String(order.id) !== normalizedId),
+    nextOrders: (orders || []).filter((order) => String(order?.id) !== normalizedId),
     audit: {
       action: "DELETE_RECORD",
-      details: `Staff '${user.fullName}' deleted record ${record.pid} (${record.patientName}).`
+      details: `Staff '${user?.fullName || "Unknown"}' deleted record ${record?.pid || "N/A"} (${record?.patientName || "Unknown Patient"}).`
     },
-    confirmationMessage: `This will permanently delete the record for "${record.patientName}" (PID: ${record.pid}). This action cannot be undone. Continue?`
+    confirmationMessage: `This will permanently delete the record for "${record?.patientName || "Unknown Patient"}" (PID: ${record?.pid || "N/A"}). This action cannot be undone. Continue?`
   };
 }
 
@@ -204,7 +209,7 @@ function preparePaymentMethodUpdate(order, newMethod) {
     order: nextOrder,
     audit: {
       action: "UPDATE_PAYMENT_METHOD",
-      details: `Changed payment method for order #${order.id} (${order.pid}) from '${old}' to '${newMethod}'.`
+      details: `Changed payment method for order #${order?.id || "N/A"} (${order?.pid || "N/A"}) from '${old}' to '${newMethod}'.`
     }
   };
 }
@@ -231,7 +236,7 @@ function prepareSplitPaymentUpdate(order, method, value) {
     order: nextOrder,
     audit: {
       action: "UPDATE_SPLIT_PAYMENT",
-      details: `Updated split payment for order #${order.id} (${order.pid}): ${method} = ${formatCurrency(Number.isNaN(amount) ? 0 : amount)}`
+      details: `Updated split payment for order #${order?.id || "N/A"} (${order?.pid || "N/A"}): ${method} = ${formatCurrency(Number.isNaN(amount) ? 0 : amount)}`
     }
   };
 }
@@ -250,14 +255,15 @@ function prepareMarkFullyPaid(order) {
     order: nextOrder,
     audit: {
       action: "UPDATE_PAYMENT",
-      details: `Marked order #${order.id} for '${order.patientName}' as fully paid.`
+      details: `Marked order #${order?.id || "N/A"} for '${order?.patientName || "Unknown Patient"}' as fully paid.`
     },
-    confirmationMessage: `Are you sure you want to mark the order for ${order.patientName} (PID: ${order.pid}) as fully paid?`
+    confirmationMessage: `Are you sure you want to mark the order for ${order?.patientName || "Unknown Patient"} (PID: ${order?.pid || "N/A"}) as fully paid?`
   };
 }
 
 function replaceOrder(orders, nextOrder) {
-  return (orders || []).map((order) => String(order.id) === String(nextOrder.id) ? nextOrder : order);
+  if (!nextOrder) return orders || [];
+  return (orders || []).map((order) => String(order?.id) === String(nextOrder.id) ? nextOrder : order);
 }
 
 function buildAuditLogEntry(audit, currentUser, currentLength, now = new Date()) {
@@ -281,9 +287,10 @@ function appendAuditLog(auditLog, audit, currentUser, now = new Date()) {
 function buildExportCsv(orders) {
   let csv = "Patient Name,PID,Services,Total,Status,Referred By,Staff Name,Date,Time,Payment Method,Payment Status\n";
   (orders || []).forEach((order) => {
-    const serviceNames = (order.services || []).map(getServiceName).join("; ");
-    const orderDate = toDateString(order.date);
-    csv += `"${order.patientName}","${order.pid}","${serviceNames}",${order.total},"${order.status}","${order.referredBy}","${order.staffName}","${orderDate}","${order.time || "N/A"}","${order.paymentMethod || "N/A"}","${order.paymentStatus || "N/A"}"\n`;
+    if (!order) return;
+    const serviceNames = (order?.services || []).map(getServiceName).join("; ");
+    const orderDate = toDateString(order?.date);
+    csv += `"${order?.patientName || ""}","${order?.pid || ""}","${serviceNames}",${order?.total || 0},"${order?.status || ""}","${order?.referredBy || ""}","${order?.staffName || ""}","${orderDate}","${order?.time || "N/A"}","${order?.paymentMethod || "N/A"}","${order?.paymentStatus || "N/A"}"\n`;
   });
   return csv;
 }
@@ -293,14 +300,14 @@ function buildDailyPrintView(orders, viewDate, companyProfile = {}) {
     title: `Daily Records for ${viewDate}`,
     companyProfile,
     viewDate,
-    records: (orders || []).map((order) => ({
-      patientName: order.patientName,
-      pid: order.pid,
-      services: (order.services || []).map(getServiceName).join(", "),
-      total: order.total,
-      status: order.status,
-      staffName: order.staffName,
-      time: order.time || "N/A"
+    records: (orders || []).filter(Boolean).map((order) => ({
+      patientName: order?.patientName,
+      pid: order?.pid,
+      services: (Array.isArray(order?.services) ? order.services : []).map(getServiceName).join(", "),
+      total: order?.total,
+      status: order?.status,
+      staffName: order?.staffName,
+      time: order?.time || "N/A"
     }))
   };
 }

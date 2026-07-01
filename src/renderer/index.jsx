@@ -1,4 +1,4 @@
-﻿"use strict";
+"use strict";
 
 const React = require("react");
 const { createRoot } = require("react-dom/client");
@@ -244,7 +244,7 @@ function applyReactShellStyles() {
     #react-root { height: 100vh; min-height: 100vh; overflow: hidden; background: radial-gradient(circle at 18% 8%, rgba(80, 125, 255, 0.22), transparent 34%), linear-gradient(135deg, #eef5ff 0%, #f8fbff 48%, #e7efff 100%); }
     .react-app-shell { height: 100vh; min-height: 100vh; display: grid; grid-template-columns: 280px minmax(0, 1fr); overflow: hidden; background: transparent; color: #0c1b52; }
     .react-app-shell.sidebar-collapsed { grid-template-columns: 80px minmax(0, 1fr); }
-    .react-shell-sidebar { position: sticky; top: 0; left: 0; z-index: 70; height: 100vh; width: 280px; display: flex; flex-direction: column; gap: 16px; padding: 18px 14px; overflow: hidden; background: linear-gradient(155deg, rgba(69, 111, 255, 0.98), rgba(30, 64, 255, 0.96) 48%, rgba(7, 27, 151, 0.98)); color: #ffffff; border: 1px solid rgba(255,255,255,0.2); border-radius: 0 34px 34px 0; box-shadow: 28px 0 70px rgba(7, 30, 150, 0.28), inset 0 1px 0 rgba(255,255,255,0.38), inset -18px 0 50px rgba(1, 12, 90, 0.16); transition: width 300ms ease, padding 300ms ease; }
+    .react-shell-sidebar { position: sticky; top: 0; left: 0; z-index: 70; height: 100vh; width: 280px; display: flex; flex-direction: column; gap: 16px; padding: 18px 14px; overflow: hidden; background: linear-gradient(155deg, rgba(37, 99, 235, 0.98), rgba(30, 64, 255, 0.96) 48%, rgba(7, 22, 79, 0.98)); color: #ffffff; border: 1px solid rgba(255,255,255,0.2); border-radius: 0 34px 34px 0; box-shadow: 28px 0 70px rgba(30, 64, 255, 0.28), inset 0 1px 0 rgba(255,255,255,0.38), inset -18px 0 50px rgba(1, 20, 120, 0.16); transition: width 300ms ease, padding 300ms ease; }
     .sidebar-collapsed .react-shell-sidebar { width: 80px; padding: 18px 10px; }
     .sidebar-logo-row { flex: 0 0 auto; display: grid; grid-template-columns: 46px minmax(0, 1fr) 34px; align-items: center; gap: 10px; min-height: 58px; padding: 6px; border-radius: 24px; background: rgba(255,255,255,0.12); box-shadow: inset 0 1px 0 rgba(255,255,255,0.24), 0 14px 36px rgba(0,18,120,0.18); }
     .sidebar-logo-mark { width: 44px; height: 44px; border-radius: 17px; display: grid; place-items: center; color: #1e40ff; background: linear-gradient(145deg, #ffffff, #dfe8ff); font-weight: 900; font-size: 24px; box-shadow: 0 14px 28px rgba(4, 22, 115, 0.24), inset 0 1px 0 rgba(255,255,255,0.92); }
@@ -356,7 +356,7 @@ function applyReactShellStyles() {
     .sidebar-collapsed .sidebar-logo-row { display: flex; justify-content: center; padding-top: 44px; }
     .sidebar-collapsed .sidebar-collapse-button { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); }
     .react-shell-workspace { height: calc(100vh - 32px); grid-template-rows: 84px minmax(0, 1fr); gap: 18px; }
-    .react-shell-header { position: sticky; top: 0; min-height: 84px; border-radius: 30px; padding: 14px 18px; background: linear-gradient(145deg, rgba(49,91,255,.94), rgba(30,64,255,.92) 48%, rgba(9,33,166,.92)); color: #fff; box-shadow: 0 28px 74px rgba(30,64,255,.25), inset 0 1px 0 rgba(255,255,255,.34); }
+    .react-shell-header { position: sticky; top: 0; min-height: 84px; border-radius: 30px; padding: 14px 18px; background: linear-gradient(145deg, rgba(56,189,248,.94), rgba(14,165,233,.92) 48%, rgba(2,132,199,.92)); color: #fff; box-shadow: 0 28px 74px rgba(14,165,233,.25), inset 0 1px 0 rgba(255,255,255,.34); }
     .react-shell-title, .react-shell-subtitle { display: none; }
     .header-tool-left, .react-shell-actions { display: flex; align-items: center; gap: 10px; flex: 0 0 auto; }
     .header-search-wrap { position: relative; flex: 1 1 auto; max-width: 720px; height: 54px; display: flex; align-items: center; gap: 10px; padding: 0 18px; border-radius: 999px; background: rgba(255,255,255,.94); color: #1e40ff; box-shadow: inset 7px 8px 18px rgba(32,64,155,.10), inset -8px -8px 18px rgba(255,255,255,.95), 0 18px 38px rgba(4,18,110,.18); }
@@ -459,7 +459,7 @@ function applyReactShellStyles() {
       line-height: 1;
       font-weight: 850;
       text-transform: uppercase;
-      color: rgba(255,255,255,0.78);
+      color: #5B7DFF;
     }
     .card-indicator {
       padding: 8px 10px;
@@ -470,26 +470,26 @@ function applyReactShellStyles() {
     .floating-card-title, .stats-card-value {
       margin-top: 20px;
       max-width: calc(100% - 86px);
-      color: #fff;
-      font-size: 28px;
-      line-height: 1.08;
+      color: #2563EB;
+      font-size: 29px;
+      line-height: 1.12;
       font-weight: 950;
     }
     .stats-card-value {
-      font-size: 31px;
+      font-size: 29px;
       word-break: break-word;
     }
     .floating-card-description, .stats-card-label, .stats-card-subtext {
       max-width: calc(100% - 70px);
-      color: rgba(255,255,255,0.82);
+      color: #5B7DFF;
       font-size: 13px;
       font-weight: 750;
       line-height: 1.45;
     }
     .stats-card-label {
       margin-top: 8px;
-      color: rgba(255,255,255,0.94);
-      font-size: 15px;
+      color: #5B7DFF;
+      font-size: 13px;
     }
     .floating-icon-wrap {
       position: absolute;
@@ -525,16 +525,18 @@ function applyReactShellStyles() {
     .records-stat-card, .inventory-stat-card, .module-stat-card {
       min-height: 138px;
       padding: 22px;
+      border: 1px solid rgba(255,255,255,0.82);
+      border-radius: 28px;
     }
-    .records-stat-card:nth-child(3n+1), .inventory-stat-card:nth-child(3n+1), .module-stat-card:nth-child(3n+1) { background: radial-gradient(circle at top right, rgba(255,255,255,0.34), transparent 42%), linear-gradient(135deg, #2563EB, #60A5FA); color: #fff; }
-    .records-stat-card:nth-child(3n+2), .inventory-stat-card:nth-child(3n+2), .module-stat-card:nth-child(3n+2) { background: radial-gradient(circle at top right, rgba(255,255,255,0.34), transparent 42%), linear-gradient(135deg, #059669, #34D399); color: #fff; }
-    .records-stat-card:nth-child(3n+3), .inventory-stat-card:nth-child(3n+3), .module-stat-card:nth-child(3n+3) { background: radial-gradient(circle at top right, rgba(255,255,255,0.34), transparent 42%), linear-gradient(135deg, #EA580C, #FDBA74); color: #fff; }
+    .records-stat-card:nth-child(3n+1), .inventory-stat-card:nth-child(3n+1), .module-stat-card:nth-child(3n+1) { background: linear-gradient(135deg, rgba(37, 99, 235, 0.12), rgba(30, 64, 255, 0.08)); color: #2563EB; }
+    .records-stat-card:nth-child(3n+2), .inventory-stat-card:nth-child(3n+2), .module-stat-card:nth-child(3n+2) { background: linear-gradient(135deg, rgba(37, 99, 235, 0.10), rgba(7, 22, 79, 0.06)); color: #2563EB; }
+    .records-stat-card:nth-child(3n+3), .inventory-stat-card:nth-child(3n+3), .module-stat-card:nth-child(3n+3) { background: linear-gradient(135deg, rgba(30, 64, 255, 0.10), rgba(37, 99, 235, 0.08)); color: #2563EB; }
     .records-stat-label, .inventory-stat-label, .module-stat-label, .records-stat-subtext, .inventory-stat-subtext, .module-stat-subtext {
-      color: rgba(255,255,255,0.82);
+      color: #5B7DFF;
       font-weight: 750;
     }
     .records-stat-value, .inventory-stat-value, .module-stat-value {
-      color: #fff;
+      color: #1E40FF;
       font-size: 29px;
       line-height: 1.12;
       font-weight: 950;
@@ -872,20 +874,21 @@ function applyReactShellStyles() {
     .draft-card, .analysis-chart-card {
       position: relative;
       overflow: hidden;
-      border: 1px solid rgba(255,255,255,0.72);
+      border: 1px solid rgba(255,255,255,0.82);
       border-radius: 30px;
       padding: 22px;
-      background: radial-gradient(circle at top right, rgba(255,255,255,0.28), transparent 42%), linear-gradient(135deg, #2563EB, #06B6D4);
-      color: #fff;
-      box-shadow: 0 24px 52px rgba(15,23,42,0.16), inset 0 1px 0 rgba(255,255,255,0.28);
+      background: linear-gradient(135deg, rgba(37, 99, 235, 0.10), rgba(30, 64, 255, 0.08));
+      color: #2563EB;
+      box-shadow: 0 22px 54px rgba(30,64,175,0.10), inset 0 1px 0 rgba(255,255,255,0.88);
       transition: transform 220ms ease, box-shadow 220ms ease;
       animation: component-assemble 560ms cubic-bezier(.2,.9,.2,1) both;
     }
-    .draft-card:nth-child(3n+2), .analysis-chart-card:nth-child(3n+2) { background: radial-gradient(circle at top right, rgba(255,255,255,0.28), transparent 42%), linear-gradient(135deg, #10B981, #60A5FA); }
-    .draft-card:nth-child(3n+3), .analysis-chart-card:nth-child(3n+3) { background: radial-gradient(circle at top right, rgba(255,255,255,0.28), transparent 42%), linear-gradient(135deg, #DB2777, #F97316); }
+    .draft-card:nth-child(3n+2), .analysis-chart-card:nth-child(3n+2) { background: linear-gradient(135deg, rgba(37, 99, 235, 0.12), rgba(7, 22, 79, 0.08)); }
+    .draft-card:nth-child(3n+3), .analysis-chart-card:nth-child(3n+3) { background: linear-gradient(135deg, rgba(30, 64, 255, 0.10), rgba(37, 99, 235, 0.08)); }
     .draft-card:hover, .analysis-chart-card:hover {
       transform: translateY(-6px);
-      box-shadow: 0 34px 70px rgba(15,23,42,0.22), inset 0 1px 0 rgba(255,255,255,0.34);
+      border-color: rgba(37, 99, 235, 0.48);
+      box-shadow: 0 28px 68px rgba(37, 99, 235, 0.16), inset 0 1px 0 rgba(255,255,255,0.92);
     }
     .draft-card-top, .chart-card-header {
       display: flex;
@@ -895,7 +898,7 @@ function applyReactShellStyles() {
     }
     .draft-card h3, .analysis-chart-card h3 {
       margin: 4px 0 0;
-      color: #fff;
+      color: #2563EB;
       font-size: 22px;
       font-weight: 950;
     }
@@ -914,12 +917,12 @@ function applyReactShellStyles() {
     .draft-meta-grid div, .chart-insight-grid div {
       padding: 12px;
       border-radius: 18px;
-      background: rgba(255,255,255,0.16);
-      box-shadow: inset 0 1px 0 rgba(255,255,255,0.22);
+      background: rgba(37, 99, 235, 0.08);
+      box-shadow: inset 0 1px 0 rgba(37, 99, 235, 0.20);
     }
     .draft-meta-grid span, .chart-insight-grid span {
       display: block;
-      color: rgba(255,255,255,0.72);
+      color: #5B7DFF;
       font-size: 11px;
       font-weight: 850;
       text-transform: uppercase;
@@ -927,11 +930,11 @@ function applyReactShellStyles() {
     .draft-meta-grid strong, .chart-insight-grid strong {
       display: block;
       margin-top: 4px;
-      color: #fff;
+      color: #2563EB;
       font-size: 14px;
     }
     .draft-card p, .analysis-chart-card p {
-      color: rgba(255,255,255,0.82);
+      color: #5B7DFF;
       font-weight: 700;
     }
     .draft-actions {
@@ -961,14 +964,14 @@ function applyReactShellStyles() {
       grid-template-columns: minmax(80px, 120px) 1fr;
       gap: 10px;
       align-items: center;
-      color: rgba(255,255,255,0.86);
+      color: #2563EB;
       font-size: 12px;
       font-weight: 800;
     }
     .analysis-bar-track {
       height: 13px;
       border-radius: 999px;
-      background: rgba(255,255,255,0.22);
+      background: rgba(37, 99, 235, 0.16);
       overflow: hidden;
     }
     .analysis-bar-fill {
@@ -1004,7 +1007,7 @@ function applyReactShellStyles() {
       display: flex;
       flex-direction: column;
       gap: 8px;
-      color: rgba(255,255,255,0.86);
+      color: #2563EB;
       font-size: 12px;
       font-weight: 800;
     }
@@ -3024,7 +3027,7 @@ function applyReactShellStyles() {
       border-radius: 30px;
       padding: 24px;
       background: linear-gradient(145deg, rgba(255,255,255,0.82), rgba(239,246,255,0.58));
-      box-shadow: 0 22px 58px rgba(30,64,255,0.10), inset 0 1px 0 rgba(255,255,255,0.94);
+      box-shadow: 0 22px 58px rgba(30,64,255,0.45), inset 0 1px 0 rgba(255,255,255,0.94);
       backdrop-filter: blur(18px);
       animation: dashboard-section-rise 620ms cubic-bezier(.2,.9,.2,1) both;
     }
@@ -3254,6 +3257,11 @@ function applyReactShellStyles() {
       grid-template-columns: 76px minmax(0, 1fr);
       align-items: center;
       gap: 22px;
+      box-shadow: 0 20px 46px rgba(30,64,255,0.10), inset 0 1px 0 rgba(255,255,255,0.94);
+      border-radius: 28px;
+      padding: 24px;
+      border: 1px solid rgba(255,255,255,0.80);
+      transition: transform 220ms ease, box-shadow 220ms ease;
     }
     .dashboard-premium-payment-card.tone-green { background: linear-gradient(145deg, rgba(255,255,255,0.92), rgba(220,252,231,0.80)); }
     .dashboard-premium-payment-card.tone-purple { background: linear-gradient(145deg, rgba(255,255,255,0.92), rgba(237,233,254,0.84)); }
@@ -3712,6 +3720,122 @@ function applyReactShellStyles() {
       0%, 100% { stroke-width: 5; filter: drop-shadow(0 0 0 rgba(255,255,255,0)); }
       50% { stroke-width: 7; filter: drop-shadow(0 0 8px rgba(255,255,255,0.42)); }
     }
+    .analysis-report-modal {
+      width: min(1120px, calc(100vw - 56px)) !important;
+      color: #0f172a !important;
+    }
+    .analysis-report-fullscreen {
+      width: min(1360px, calc(100vw - 32px)) !important;
+      max-height: calc(100vh - 32px) !important;
+    }
+    .analysis-reporting-panel .module-header-row {
+      align-items: flex-start;
+      margin-bottom: 16px;
+    }
+    .analysis-report-badge {
+      display: inline-flex;
+      align-items: center;
+      min-height: 34px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      border: 1px solid rgba(37,99,235,0.18);
+      background: #eff6ff;
+      color: #1d4ed8;
+      font-size: 12px;
+      font-weight: 850;
+      white-space: nowrap;
+    }
+    .analysis-report-entry { min-height: 340px; }
+    .analysis-report-filters,
+    .analysis-report-toolbar {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 12px;
+      align-items: end;
+      margin: 14px 0 16px;
+    }
+    .analysis-report-toolbar {
+      grid-template-columns: minmax(220px, 1fr) minmax(320px, 1.2fr);
+    }
+    .analysis-report-filters label,
+    .analysis-report-toolbar label {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      color: #475569;
+      font-size: 13px;
+      font-weight: 800;
+    }
+    .analysis-report-filters select,
+    .analysis-report-toolbar input,
+    .analysis-report-toolbar select {
+      min-height: 42px;
+      border: 1px solid #cbd5e1;
+      border-radius: 8px;
+      padding: 9px 10px;
+      background: #ffffff;
+      color: #0f172a;
+      font: inherit;
+    }
+    .analysis-report-kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+      gap: 12px;
+      margin: 10px 0 16px;
+    }
+    .analysis-report-kpi-grid .module-stat-card { margin-bottom: 0; }
+    .analysis-report-modal .responsive-table-container {
+      width: 100%;
+      max-width: 100%;
+      overflow-x: auto;
+      border: 1px solid #dbe4ef;
+      border-radius: 8px;
+      background: #ffffff;
+    }
+    .analysis-report-modal .module-table {
+      min-width: 920px;
+      margin: 0;
+    }
+    .analysis-report-modal .responsive-table-container.has-sticky-first-column .module-table :is(th:first-child, td:first-child) {
+      position: sticky;
+      left: 0;
+      z-index: 2;
+      background: #ffffff;
+      box-shadow: 1px 0 0 #dbe4ef;
+    }
+    .analysis-report-modal .responsive-table-container.has-sticky-first-column .module-table th:first-child {
+      z-index: 4;
+      background: #eff6ff;
+    }
+    .analysis-report-table th,
+    .analysis-report-table td { white-space: nowrap; }
+    .analysis-report-number { text-align: right !important; font-variant-numeric: tabular-nums; }
+    .analysis-report-pagination,
+    .analysis-report-actions {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-top: 14px;
+    }
+    .analysis-report-pagination > div,
+    .analysis-report-actions { justify-content: flex-end; }
+    .analysis-report-pagination span {
+      color: #475569;
+      font-size: 13px;
+      font-weight: 800;
+    }
+    @media (max-width: 760px) {
+      .analysis-report-modal,
+      .analysis-report-fullscreen {
+        width: calc(100vw - 18px) !important;
+        max-height: calc(100vh - 18px) !important;
+      }
+      .analysis-report-toolbar { grid-template-columns: 1fr; }
+      .analysis-report-actions .react-primary-button,
+      .analysis-report-actions .react-secondary-button { width: 100%; }
+    }
     @keyframes analysis-bar-pulse {
       0%, 100% { filter: brightness(1); }
       50% { filter: brightness(1.22); }
@@ -4041,7 +4165,7 @@ function applyReactShellStyles() {
     .expense-summary-card small,
     .expense-timeline-item small {
       margin: 0;
-      color: #41527e;
+      color: #5B7DFF;
       font-weight: 600;
     }
     .expenses-action-island {
@@ -4109,14 +4233,16 @@ function applyReactShellStyles() {
       background: rgba(37,99,235,0.10);
     }
     .expense-summary-card strong {
-      font-size: clamp(24px, 2.2vw, 32px);
-      font-weight: 900;
-      color: #0f2f8f;
+      font-size: 29px;
+      font-weight: 950;
+      color: #2563EB;
       overflow-wrap: anywhere;
+      line-height: 1.12;
     }
     .expense-summary-card > span:not(.expense-summary-kicker) {
-      color: #07164f;
-      font-weight: 850;
+      color: #5B7DFF;
+      font-weight: 750;
+      font-size: 13px;
     }
     .expense-summary-kicker {
       width: max-content;
@@ -4289,8 +4415,9 @@ function applyReactShellStyles() {
     }
     .expense-chart-card h4 {
       margin: 0 0 12px;
-      color: #07164f;
-      font-weight: 900;
+      color: #2563EB;
+      font-weight: 950;
+      font-size: 15px;
     }
     .expense-mini-bars {
       display: grid;
@@ -5951,6 +6078,222 @@ function applyReactShellStyles() {
       }
     }
 
+    /* Final clinic UI stabilization layer: blue/white theme and responsive tables. */
+    #react-root {
+      --clinic-blue: #2563eb;
+      --clinic-blue-dark: #1d4ed8;
+      --clinic-blue-soft: #dbeafe;
+      --clinic-blue-tint: #eff6ff;
+      --clinic-white: #ffffff;
+      --clinic-gray: #f8fafc;
+      --clinic-border: #dbe4ef;
+      --clinic-text: #0f172a;
+      --clinic-muted: #64748b;
+      --clinic-success: #dcfce7;
+      --clinic-warning: #ffedd5;
+      --clinic-error: #fee2e2;
+      background: #f6f9fd !important;
+      color: var(--clinic-text) !important;
+    }
+    #react-root .react-shell-main {
+      min-width: 0 !important;
+      overflow-x: hidden !important;
+    }
+    #react-root :is(.dashboard-premium-section, .dashboard-panel, .module-panel, .inventory-panel, .records-panel, .expense-panel, .settings-card, .analytics-card, .analysis-chart-card, .expense-chart-card, .draft-card, .records-card, .inventory-stat-card, .records-stat-card, .module-stat-card, .expense-summary-card, .dashboard-premium-action-card, .dashboard-premium-payment-card, .dashboard-premium-stat-card, .dashboard-nav-card, .dashboard-summary-card, .quick-card, .gradient-card, .gradient-card-shell) {
+      background: var(--clinic-white) !important;
+      color: var(--clinic-text) !important;
+      border-color: var(--clinic-border) !important;
+      box-shadow: 0 10px 28px rgba(15, 23, 42, 0.07) !important;
+      filter: none !important;
+    }
+    #react-root :is(.dashboard-premium-action-card, .dashboard-premium-payment-card, .dashboard-premium-stat-card, .dashboard-summary-card, .inventory-stat-card, .records-stat-card, .module-stat-card, .expense-summary-card, .analysis-chart-card, .draft-card)::before,
+    #react-root :is(.dashboard-premium-action-card, .dashboard-premium-payment-card, .dashboard-premium-stat-card, .dashboard-summary-card, .inventory-stat-card, .records-stat-card, .module-stat-card, .expense-summary-card, .analysis-chart-card, .draft-card)::after {
+      display: none !important;
+    }
+    #react-root :is(.dashboard-premium-icon, .dashboard-card-icon, .payment-icon, .action-icon, .records-card-avatar, .billing-section-icon, .auth-logo-mark, .sidebar-logo-mark, .sidebar-avatar) {
+      background: var(--clinic-blue-tint) !important;
+      color: var(--clinic-blue) !important;
+      box-shadow: none !important;
+    }
+    #react-root :is(.react-primary-button, .billing-primary-action, .auth-submit) {
+      background: var(--clinic-blue) !important;
+      color: #ffffff !important;
+      border-color: var(--clinic-blue) !important;
+      box-shadow: 0 8px 20px rgba(37, 99, 235, 0.18) !important;
+    }
+    #react-root :is(.react-secondary-button, .billing-secondary-action, .shell-action-button, .shell-profile-button, .date-calendar-button) {
+      background: #ffffff !important;
+      color: var(--clinic-blue) !important;
+      border: 1px solid var(--clinic-border) !important;
+      box-shadow: 0 6px 16px rgba(15, 23, 42, 0.06) !important;
+    }
+    #react-root :is(.react-secondary-button.danger, .billing-secondary-action.danger, .record-delete-warning, .expense-delete-icon, .record-delete-icon) {
+      color: #b91c1c !important;
+    }
+    #react-root :is(.module-success) {
+      background: var(--clinic-success) !important;
+      border-color: #bbf7d0 !important;
+      color: #166534 !important;
+    }
+    #react-root :is(.module-error, .inventory-error, .auth-error) {
+      background: var(--clinic-error) !important;
+      border-color: #fecaca !important;
+      color: #991b1b !important;
+    }
+    #react-root :is(.dashboard-mini-bars, .dashboard-sparkline, .dashboard-premium-stat-card, .dashboard-payment-meta b, .dashboard-live-badge) {
+      color: var(--clinic-blue) !important;
+    }
+    #react-root .responsive-table-container,
+    #react-root .dashboard-modal-table-wrap,
+    #react-root .inventory-table-wrapper,
+    #react-root .expense-table-wrap {
+      width: 100% !important;
+      max-width: 100% !important;
+      min-width: 0 !important;
+      overflow-x: auto !important;
+      overflow-y: visible !important;
+      -webkit-overflow-scrolling: touch !important;
+      overscroll-behavior-x: contain !important;
+      cursor: grab;
+      border: 1px solid var(--clinic-border) !important;
+      border-radius: 8px !important;
+      background: #ffffff !important;
+      box-shadow: inset 0 1px 0 rgba(255,255,255,0.94) !important;
+    }
+    #react-root .responsive-table-container.is-dragging {
+      cursor: grabbing !important;
+      user-select: none !important;
+    }
+    #react-root .responsive-table-container:focus {
+      outline: 2px solid rgba(37, 99, 235, 0.22) !important;
+      outline-offset: 2px !important;
+    }
+    #react-root :is(.module-table, .dashboard-table, .inventory-table, .expense-table, .hospital-table) {
+      width: max-content !important;
+      min-width: max(100%, 920px) !important;
+      max-width: none !important;
+      table-layout: auto !important;
+      border-collapse: separate !important;
+      border-spacing: 0 !important;
+      margin: 0 !important;
+      background: #ffffff !important;
+    }
+    #react-root :is(.module-table, .dashboard-table, .inventory-table, .expense-table, .hospital-table) th,
+    #react-root :is(.module-table, .dashboard-table, .inventory-table, .expense-table, .hospital-table) td {
+      min-width: 132px !important;
+      max-width: 320px !important;
+      padding: 12px 14px !important;
+      border-bottom: 1px solid #e5edf6 !important;
+      color: var(--clinic-text) !important;
+      background-clip: padding-box !important;
+      white-space: normal !important;
+      overflow-wrap: anywhere !important;
+      word-break: normal !important;
+      text-overflow: ellipsis !important;
+      vertical-align: top !important;
+    }
+    #react-root :is(.module-table, .dashboard-table, .inventory-table, .expense-table, .hospital-table) th {
+      position: sticky !important;
+      top: 0 !important;
+      z-index: 4 !important;
+      background: var(--clinic-blue-tint) !important;
+      color: #1e3a8a !important;
+      font-weight: 800 !important;
+    }
+    #react-root .responsive-table-container.has-sticky-first-column :is(.module-table, .dashboard-table, .inventory-table, .expense-table, .hospital-table) :is(th:first-child, td:first-child) {
+      position: sticky !important;
+      left: 0 !important;
+      z-index: 5 !important;
+      min-width: 190px !important;
+      max-width: 260px !important;
+      background: #ffffff !important;
+      box-shadow: 1px 0 0 #dbe4ef, 10px 0 18px rgba(15, 23, 42, 0.05) !important;
+    }
+    #react-root .responsive-table-container.has-sticky-first-column :is(.module-table, .dashboard-table, .inventory-table, .expense-table, .hospital-table) th:first-child {
+      z-index: 7 !important;
+      background: var(--clinic-blue-tint) !important;
+    }
+    #react-root :is(.module-table, .dashboard-table, .inventory-table, .expense-table, .hospital-table) tbody tr:hover td,
+    #react-root :is(.module-table, .dashboard-table, .inventory-table, .expense-table, .hospital-table) tbody tr.selected-row td {
+      background: #eff6ff !important;
+      color: var(--clinic-text) !important;
+    }
+    #react-root :is(.module-table, .dashboard-table, .inventory-table, .expense-table, .hospital-table) :is(button, select, input) {
+      max-width: 100% !important;
+    }
+    #react-root .inventory-category-row td {
+      background: #f1f5f9 !important;
+      color: #1e3a8a !important;
+      font-weight: 800 !important;
+    }
+    #react-root .calculator-search-card {
+      position: relative !important;
+      overflow: visible !important;
+    }
+    #react-root .calculator-suggestion-list.grouped {
+      max-height: min(420px, 52vh) !important;
+      overflow: auto !important;
+      padding: 8px !important;
+      border: 1px solid var(--clinic-border) !important;
+      border-radius: 14px !important;
+      background: rgba(255, 255, 255, 0.98) !important;
+      box-shadow: 0 18px 42px rgba(15, 23, 42, 0.14) !important;
+    }
+    #react-root .calculator-suggestion-group {
+      display: grid !important;
+      gap: 6px !important;
+      margin-bottom: 10px !important;
+    }
+    #react-root .calculator-suggestion-heading {
+      padding: 8px 10px 2px !important;
+      color: #1e3a8a !important;
+      font-size: 11px !important;
+      font-weight: 900 !important;
+      text-transform: uppercase !important;
+      letter-spacing: 0 !important;
+    }
+    #react-root .calculator-suggestion-list button {
+      width: 100% !important;
+      display: grid !important;
+      grid-template-columns: minmax(0, 1fr) auto !important;
+      align-items: center !important;
+      gap: 12px !important;
+      border-radius: 10px !important;
+      background: #ffffff !important;
+      border: 1px solid transparent !important;
+      box-shadow: none !important;
+      color: var(--clinic-text) !important;
+    }
+    #react-root .calculator-suggestion-list button:is(:hover, .active) {
+      background: #eff6ff !important;
+      border-color: #bfdbfe !important;
+    }
+    #react-root .calculator-suggestion-list button span {
+      display: grid !important;
+      gap: 2px !important;
+      min-width: 0 !important;
+    }
+    #react-root .calculator-suggestion-list button small {
+      color: var(--clinic-muted) !important;
+      font-size: 12px !important;
+    }
+    #react-root .calculator-suggestion-list button b {
+      color: var(--clinic-blue) !important;
+      font-size: 13px !important;
+      white-space: nowrap !important;
+    }
+    #react-root .calculator-suggestion-empty {
+      padding: 14px !important;
+      color: var(--clinic-muted) !important;
+    }
+    @media (max-width: 1024px) {
+      #react-root :is(.module-table, .dashboard-table, .inventory-table, .expense-table, .hospital-table) {
+        min-width: 820px !important;
+      }
+      #react-root .responsive-table-container.has-sticky-first-column :is(.module-table, .dashboard-table, .inventory-table, .expense-table, .hospital-table) :is(th:first-child, td:first-child) {
+        min-width: 170px !important;
+      }
+    }
     @media (max-width: 800px) { .react-shell-body { grid-template-columns: 1fr; } .react-shell-sidebar { flex-direction: column; } }
   `;
   document.head.appendChild(style);
@@ -5974,6 +6317,27 @@ function registerShutdownFade() {
   });
 }
 
+function prefetchStartupData(electronAPI) {
+  const api = electronAPI || window.electronAPI;
+  const loadStartup = api && typeof api.loadStartupData === "function"
+    ? api.loadStartupData
+    : (api && typeof api.loadData === "function" ? api.loadData : null);
+  if (!loadStartup) return null;
+
+  const loadLabel = api && typeof api.loadStartupData === "function" ? "api.loadStartupData" : "api.loadData";
+  const startedAt = performance.now();
+  perfMark(`${loadLabel} prefetch started`);
+  return loadStartup()
+    .then((data) => {
+      perfMark(`${loadLabel} prefetch resolved`, `duration=${Math.round(performance.now() - startedAt)}ms`);
+      return data || {};
+    })
+    .catch((error) => {
+      perfMark(`${loadLabel} prefetch failed`, error && error.message ? error.message : "unknown");
+      throw error;
+    });
+}
+
 function mountReactApp(options = {}) {
   perfMark("mountReactApp entered");
   if (!shouldMountReact(window.location) && !options.force) return null;
@@ -5981,6 +6345,8 @@ function mountReactApp(options = {}) {
   const legacyWrapper = document.getElementById("app-wrapper");
   const rootElement = ensureReactRoot();
   applyReactShellStyles();
+  const electronAPI = options.electronAPI || window.electronAPI;
+  const startupDataPromise = options.startupDataPromise || prefetchStartupData(electronAPI);
 
   if (legacyWrapper) legacyWrapper.style.display = "none";
   rootElement.style.display = "block";
@@ -5996,7 +6362,8 @@ function mountReactApp(options = {}) {
       }
     }, React.createElement(App, {
         initialPath: routeFromLocation(window.location),
-        electronAPI: options.electronAPI || window.electronAPI
+        electronAPI,
+        startupDataPromise
       })));
     perfMark("React root.render called");
     requestAnimationFrame(() => {

@@ -16,6 +16,7 @@ const {
 } = require("./prLogic");
 const { loadPRData, savePRData } = require("./storageClient");
 const { AssemblyLoader } = require("../shared/CardComponents");
+const { ResponsiveTableContainer } = require("../shared/ResponsiveTableContainer");
 
 const h = React.createElement;
 
@@ -114,6 +115,7 @@ function PRForm({ title, contact, onSave, onCancel }) {
 function ReactPRManagementModule({ currentUser, electronAPI, initialData, appDate = new Date() }) {
   const [data, setData] = React.useState(initialData || null);
   const [loading, setLoading] = React.useState(!initialData);
+  const [refreshing, setRefreshing] = React.useState(false);
   const [error, setError] = React.useState(null);
   const [filters, setFilters] = React.useState({ searchQuery: "", hospital: "all" });
   const [showAdd, setShowAdd] = React.useState(false);
@@ -122,21 +124,32 @@ function ReactPRManagementModule({ currentUser, electronAPI, initialData, appDat
   const [reportDate, setReportDate] = React.useState(() => new Date().toISOString().slice(0, 10));
   const [exportPreview, setExportPreview] = React.useState(null);
   const user = currentUser || { fullName: "React Shell User", role: "Staff" };
+  const hasLoadedRef = React.useRef(Boolean(initialData));
+  const loadRequestRef = React.useRef(0);
 
   async function load() {
     if (initialData) {
       setData(initialData);
       setLoading(false);
+      hasLoadedRef.current = true;
       return;
     }
-    setLoading(true);
+    const requestId = ++loadRequestRef.current;
+    if (hasLoadedRef.current) setRefreshing(true);
+    else setLoading(true);
     setError(null);
     try {
-      setData(await loadPRData(electronAPI));
+      const nextData = await loadPRData(electronAPI);
+      if (requestId !== loadRequestRef.current) return;
+      setData(nextData);
+      hasLoadedRef.current = true;
     } catch (err) {
-      setError(err.message || "Unable to load PR records.");
+      if (requestId === loadRequestRef.current) setError(err.message || "Unable to load PR records.");
     } finally {
-      setLoading(false);
+      if (requestId === loadRequestRef.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }
 
@@ -176,8 +189,8 @@ function ReactPRManagementModule({ currentUser, electronAPI, initialData, appDat
     if (confirmed) await persist(result);
   }
 
-  if (loading) return h(AssemblyLoader, { className: "react-module", panels: 7 });
-  if (error) return h("section", { className: "react-placeholder-view" }, h("h2", null, "PR Management"), h("p", null, error), h("button", { className: "react-secondary-button", onClick: () => setError(null) }, "Dismiss"));
+  if (loading && !data) return h(AssemblyLoader, { className: "react-module", panels: 7 });
+  if (error && !data) return h("section", { className: "react-placeholder-view" }, h("h2", null, "PR Management"), h("p", null, error), h("button", { className: "react-secondary-button", onClick: () => setError(null) }, "Dismiss"));
   if (!canManagePR(user)) return h("section", { className: "react-placeholder-view" }, h("h2", null, "PR Management"), h("p", null, "Access Denied: You do not have permission to manage PR."));
 
   const stats = calculatePRStats(data.prList, data.orders, appDate);
@@ -210,9 +223,11 @@ function ReactPRManagementModule({ currentUser, electronAPI, initialData, appDat
         h("button", { type: "button", className: "react-secondary-button", onClick: () => openCsvPreview(`pr_agents_excel_${reportDate}.csv`, "application/vnd.ms-excel") }, "Excel"),
         h("button", { type: "button", className: "react-secondary-button", onClick: () => setShowHospitals((shown) => !shown) }, "Hospitals"),
         h("button", { type: "button", className: "react-primary-button", onClick: () => setShowAdd((shown) => !shown) }, showAdd ? "Cancel" : "+ Add New PR"),
-        h("button", { type: "button", className: "react-secondary-button", onClick: load }, "Refresh")
+        refreshing ? h("span", { className: "module-muted", role: "status" }, "Updating...") : null,
+        h("button", { type: "button", className: "react-secondary-button", onClick: load, disabled: refreshing }, "Refresh")
       )
     ),
+    error ? h("div", { className: "module-error" }, error) : null,
     h("div", { className: "module-stat-grid" },
       h(StatCard, { label: "Total PR Agents", value: String(stats.totalAgents), subtext: `Active: ${stats.activeAgents} | Inactive: ${stats.inactiveAgents}` }),
       h(StatCard, { label: "Top Agent of the Day", value: String(stats.topTodayCount), subtext: `${stats.topTodayName} | Year: ${stats.topYearName} (${stats.topYearCount})` }),
@@ -230,17 +245,17 @@ function ReactPRManagementModule({ currentUser, electronAPI, initialData, appDat
       showHospitals ? h("div", { className: "module-subpanel" },
         h("h3", null, "Hospitals & PR Agents"),
         hospitals.length === 0 ? h("div", { className: "module-empty" }, "No hospitals assigned yet.") :
-          h("table", { className: "module-table hospital-table" },
+          h(ResponsiveTableContainer, { label: "Hospitals and PR agents table" }, h("table", { className: "module-table hospital-table" },
             h("thead", null, h("tr", null, h("th", null, "Hospital"), h("th", null, "PR Agents"), h("th", null, "Agent Count"))),
             h("tbody", null, hospitals.map((hospital) => h("tr", { key: hospital.hospital },
               h("td", null, h("strong", null, hospital.hospital)),
               h("td", null, hospital.prs.map((pr) => pr.name).join(", ")),
               h("td", null, String(hospital.prs.length))
             )))
-          )
+          ))
       ) : null,
       filtered.length === 0 ? h("div", { className: "module-empty" }, "No PR contacts found.") :
-        h("table", { className: "module-table" },
+        h(ResponsiveTableContainer, { label: "PR contacts table" }, h("table", { className: "module-table" },
           h("thead", null, h("tr", null, h("th", null, "PR Name"), h("th", null, "Contact Phone"), h("th", null, "Hospital"), h("th", null, "Total Referrals"), h("th", null, "Actions"))),
           h("tbody", null, filtered.map((pr) => {
             const referralCount = (data.orders || []).filter((order) => order.referredBy === pr.name).length;
@@ -255,7 +270,7 @@ function ReactPRManagementModule({ currentUser, electronAPI, initialData, appDat
               ))
             );
           }))
-        )
+        ))
     ),
     editing ? h(PREditModal, { contact: editing, onSave: update, onCancel: () => setEditing(null) }) : null,
     exportPreview ? h(ExportPreviewModal, {
