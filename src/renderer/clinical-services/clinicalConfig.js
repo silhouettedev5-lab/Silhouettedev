@@ -5,6 +5,11 @@ const CLINICAL_REFERRAL_SOURCES = Object.freeze({
   COMPANY: "company"
 });
 
+const CLINICAL_COMMISSION_TYPES = Object.freeze({
+  FIXED: "fixed",
+  PERCENTAGE: "percentage"
+});
+
 const DEFAULT_SPECIALISTS = Object.freeze([
   {
     id: "dr-ngabae",
@@ -16,22 +21,25 @@ const DEFAULT_SPECIALISTS = Object.freeze([
       { id: "ngabae-ecg", name: "ECG", category: "Clinical Services", price: 10000 }
     ],
     commissionRules: {
-      Consultation: {
-        doctor: { doctorCommission: 30000, companyProfit: 5000 },
-        company: { doctorCommission: 20000, companyProfit: 15000 }
+      "ngabae-consultation": {
+        type: CLINICAL_COMMISSION_TYPES.FIXED,
+        doctorCommission: 30000
       },
-      Echo: {
-        doctor: { doctorCommission: 30000, companyProfit: 20000 },
-        company: { doctorCommission: 20000, companyProfit: 30000 }
+      "ngabae-echo": {
+        type: CLINICAL_COMMISSION_TYPES.PERCENTAGE,
+        companyReferral: { companyPercent: 60, doctorPercent: 40 },
+        specialistReferral: { doctorPercent: 60, companyPercent: 40 }
       },
-      ECG: {
-        default: { doctorCommission: 2500, companyProfit: 7500 }
+      "ngabae-ecg": {
+        type: CLINICAL_COMMISSION_TYPES.FIXED,
+        doctorCommission: 2500
       }
     }
   }
 ]);
 
 module.exports = {
+  CLINICAL_COMMISSION_TYPES,
   CLINICAL_REFERRAL_SOURCES,
   DEFAULT_SPECIALISTS
 };

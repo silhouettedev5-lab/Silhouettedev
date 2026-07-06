@@ -1537,8 +1537,10 @@ function createStorage({ userDataPath, legacyFilePath }) {
       return {
         specialists: Array.isArray(clinical.specialists) ? clinical.specialists : [],
         deletedSpecialistIds: Array.isArray(clinical.deletedSpecialistIds) ? clinical.deletedSpecialistIds : [],
+        deletedRecordIds: Array.isArray(clinical.deletedRecordIds) ? clinical.deletedRecordIds : [],
         records: Array.isArray(clinical.records) ? clinical.records : [],
         drafts: Array.isArray(clinical.drafts) ? clinical.drafts : [],
+        auditLog: Array.isArray(clinical.auditLog) ? clinical.auditLog : [],
         companyProfile: legacyData.companyProfile || {},
         moduleData: true,
         moduleName: 'clinical-services',
@@ -1549,7 +1551,11 @@ function createStorage({ userDataPath, legacyFilePath }) {
     const d = openDb();
     const profile = d.prepare('SELECT * FROM company_profile WHERE id = 1').get();
     const deletedSetting = d.prepare("SELECT value_json FROM clinical_settings WHERE key = ?").get('deletedSpecialistIds');
+    const deletedRecordSetting = d.prepare("SELECT value_json FROM clinical_settings WHERE key = ?").get('deletedRecordIds');
+    const auditSetting = d.prepare("SELECT value_json FROM clinical_settings WHERE key = ?").get('auditLog');
     const deletedSpecialistIds = parseJsonValue(deletedSetting && deletedSetting.value_json, []);
+    const deletedRecordIds = parseJsonValue(deletedRecordSetting && deletedRecordSetting.value_json, []);
+    const auditLog = parseJsonValue(auditSetting && auditSetting.value_json, []);
     const specialists = d.prepare('SELECT * FROM clinical_specialists ORDER BY record_order').all().map((row) => ({
       id: row.id,
       name: row.name,
@@ -1574,8 +1580,10 @@ function createStorage({ userDataPath, legacyFilePath }) {
     return {
       specialists,
       deletedSpecialistIds: Array.isArray(deletedSpecialistIds) ? deletedSpecialistIds : [],
+      deletedRecordIds: Array.isArray(deletedRecordIds) ? deletedRecordIds : [],
       records,
       drafts,
+      auditLog: Array.isArray(auditLog) ? auditLog : [],
       companyProfile: mapCompanyProfileRow(profile) || {},
       moduleData: true,
       moduleName: 'clinical-services',
@@ -1594,8 +1602,10 @@ function createStorage({ userDataPath, legacyFilePath }) {
           clinicalServices: {
             specialists: Array.isArray(payload.specialists) ? payload.specialists : [],
             deletedSpecialistIds: Array.isArray(payload.deletedSpecialistIds) ? payload.deletedSpecialistIds : [],
+            deletedRecordIds: Array.isArray(payload.deletedRecordIds) ? payload.deletedRecordIds : [],
             records: Array.isArray(payload.records) ? payload.records : [],
-            drafts: Array.isArray(payload.drafts) ? payload.drafts : []
+            drafts: Array.isArray(payload.drafts) ? payload.drafts : [],
+            auditLog: Array.isArray(payload.auditLog) ? payload.auditLog : []
           }
         }
       });
@@ -1605,8 +1615,10 @@ function createStorage({ userDataPath, legacyFilePath }) {
     const d = openDb();
     const specialists = Array.isArray(payload.specialists) ? payload.specialists : [];
     const deletedSpecialistIds = Array.isArray(payload.deletedSpecialistIds) ? payload.deletedSpecialistIds : [];
+    const deletedRecordIds = Array.isArray(payload.deletedRecordIds) ? payload.deletedRecordIds : [];
     const records = Array.isArray(payload.records) ? payload.records : [];
     const drafts = Array.isArray(payload.drafts) ? payload.drafts : [];
+    const auditLog = Array.isArray(payload.auditLog) ? payload.auditLog : [];
     const now = nowIso();
     const insertSpecialist = d.prepare(`INSERT INTO clinical_specialists (id, name, status, config_json, record_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`);
     const upsertSetting = d.prepare(`INSERT INTO clinical_settings (key, value_json, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`);
@@ -1617,6 +1629,8 @@ function createStorage({ userDataPath, legacyFilePath }) {
       d.prepare('DELETE FROM clinical_drafts').run();
       d.prepare('DELETE FROM clinical_specialists').run();
       upsertSetting.run('deletedSpecialistIds', JSON.stringify(deletedSpecialistIds), now);
+      upsertSetting.run('deletedRecordIds', JSON.stringify(deletedRecordIds), now);
+      upsertSetting.run('auditLog', JSON.stringify(auditLog), now);
       specialists.forEach((specialist, index) => {
         const id = String(specialist.id || `specialist-${index + 1}`);
         const config = { ...specialist };

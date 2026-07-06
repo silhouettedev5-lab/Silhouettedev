@@ -6,10 +6,12 @@ const {
   addSpecialistService,
   appendClinicalRecordAndRemoveDraft,
   buildClinicalOrderFromBilling,
+  calculateClinicalCommission,
   createClinicalSpecialist,
   deleteClinicalSpecialist,
   deleteSpecialistService,
   ensureClinicalDataShape,
+  prepareDeleteClinicalBillingRecord,
   updateSpecialistService
 } = require("../../src/renderer/clinical-services/clinicalLogic");
 const { CLINICAL_REFERRAL_SOURCES } = require("../../src/renderer/clinical-services/clinicalConfig");
@@ -153,4 +155,107 @@ test("deleting seeded Dr. Ngabae prevents reseeding from the deletion marker", (
   assert.equal(result.ok, true);
   assert.equal(shaped.specialists.some((specialist) => specialist.id === "dr-ngabae"), false);
   assert.equal(shaped.deletedSpecialistIds.includes("dr-ngabae"), true);
+});
+
+test("Consultation and ECG use fixed doctor commission with VIP override", () => {
+  const data = ensureClinicalDataShape({});
+  const specialist = data.specialists[0];
+
+  const consultation = buildClinicalOrderFromBilling({
+    billingData: billingDataFor("Consultation", 80000, CLINICAL_REFERRAL_SOURCES.COMPANY),
+    specialist,
+    records: [],
+    now: new Date("2026-07-02T09:00:00")
+  });
+  const ecg = buildClinicalOrderFromBilling({
+    billingData: billingDataFor("ECG", 15000, CLINICAL_REFERRAL_SOURCES.DOCTOR),
+    specialist,
+    records: [consultation],
+    now: new Date("2026-07-02T10:00:00")
+  });
+
+  assert.equal(consultation.doctorCommission, 30000);
+  assert.equal(consultation.companyProfit, 50000);
+  assert.equal(ecg.doctorCommission, 2500);
+  assert.equal(ecg.companyProfit, 12500);
+});
+
+test("Echo uses percentage splits from final billing amount", () => {
+  const data = ensureClinicalDataShape({});
+  const specialist = data.specialists[0];
+  const company = buildClinicalOrderFromBilling({
+    billingData: billingDataFor("Echo", 70000, CLINICAL_REFERRAL_SOURCES.COMPANY),
+    specialist,
+    records: [],
+    now: new Date("2026-07-03T09:00:00")
+  });
+  const doctor = buildClinicalOrderFromBilling({
+    billingData: billingDataFor("Echo", 70000, CLINICAL_REFERRAL_SOURCES.DOCTOR),
+    specialist,
+    records: [company],
+    now: new Date("2026-07-03T10:00:00")
+  });
+
+  assert.equal(company.doctorCommission, 28000);
+  assert.equal(company.companyProfit, 42000);
+  assert.equal(doctor.doctorCommission, 42000);
+  assert.equal(doctor.companyProfit, 28000);
+});
+
+test("future specialists own configurable fixed and percentage commission rules", () => {
+  const created = createClinicalSpecialist(ensureClinicalDataShape({}), { name: "Dr. Future" });
+  const fixed = addSpecialistService(created.data, created.specialist.id, {
+    name: "Review",
+    price: 20000,
+    commissionRule: { type: "fixed", doctorCommission: 6000 }
+  });
+  const percent = addSpecialistService(fixed.data, created.specialist.id, {
+    name: "Scan",
+    price: 50000,
+    commissionRule: {
+      type: "percentage",
+      companyReferral: { companyPercent: 70, doctorPercent: 30 },
+      specialistReferral: { doctorPercent: 55, companyPercent: 45 }
+    }
+  });
+  const specialist = percent.data.specialists.find((item) => item.id === created.specialist.id);
+
+  const fixedCommission = calculateClinicalCommission(specialist, [{ id: fixed.service.id, name: "Review", price: 25000 }], CLINICAL_REFERRAL_SOURCES.COMPANY);
+  const percentCommission = calculateClinicalCommission(specialist, [{ id: percent.service.id, name: "Scan", price: 80000 }], CLINICAL_REFERRAL_SOURCES.DOCTOR);
+
+  assert.equal(fixedCommission.doctorCommission, 6000);
+  assert.equal(fixedCommission.companyProfit, 19000);
+  assert.equal(percentCommission.doctorCommission, 44000);
+  assert.equal(percentCommission.companyProfit, 36000);
+});
+
+test("admins can delete clinical billing records with audit log and tombstone", () => {
+  const data = ensureClinicalDataShape({});
+  const specialist = data.specialists[0];
+  const order = buildClinicalOrderFromBilling({
+    billingData: billingDataFor("Consultation", 35000, CLINICAL_REFERRAL_SOURCES.DOCTOR),
+    specialist,
+    records: [],
+    now: new Date("2026-07-04T09:00:00")
+  });
+  const prepared = prepareDeleteClinicalBillingRecord({ ...data, records: [order] }, order.id, { fullName: "Admin User", role: "Admin" }, new Date("2026-07-04T10:00:00"));
+
+  assert.equal(prepared.ok, true);
+  assert.equal(prepared.data.records.length, 0);
+  assert.equal(prepared.data.deletedRecordIds.includes(order.id), true);
+  assert.equal(prepared.auditEntry.deletedBy, "Admin User");
+  assert.equal(prepared.auditEntry.reason, "Deleted Clinical Service Billing");
+  assert.equal(prepared.auditEntry.billingAmount, 35000);
+  assert.equal(prepared.auditEntry.doctorCommission, 30000);
+  assert.equal(prepared.auditEntry.companyProfit, 5000);
+});
+
+test("logged-in clinical users can delete clinical billing records", () => {
+  const data = ensureClinicalDataShape({ records: [{ id: "rec-1", specialistId: "dr-ngabae" }] });
+  const denied = prepareDeleteClinicalBillingRecord(data, "rec-1", null);
+  const allowed = prepareDeleteClinicalBillingRecord(data, "rec-1", { fullName: "Staff User", role: "Staff" });
+
+  assert.equal(denied.ok, false);
+  assert.equal(denied.reason, "permission");
+  assert.equal(allowed.ok, true);
 });

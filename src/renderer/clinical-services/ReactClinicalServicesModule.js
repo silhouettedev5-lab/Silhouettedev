@@ -2,6 +2,7 @@
 
 const React = require("react");
 const ReactDOM = require("react-dom");
+const { Trash2 } = require("lucide-react");
 const {
   BillingSuccessPopup,
   DuplicateWarning,
@@ -20,7 +21,8 @@ const {
 } = require("../billing/billingLogic");
 const { AssemblyLoader } = require("../shared/CardComponents");
 const { ResponsiveTableContainer } = require("../shared/ResponsiveTableContainer");
-const { CLINICAL_REFERRAL_SOURCES } = require("./clinicalConfig");
+const { buildReceiptHTML } = require("../billing/receiptTemplate");
+const { CLINICAL_COMMISSION_TYPES, CLINICAL_REFERRAL_SOURCES } = require("./clinicalConfig");
 const {
   REPORT_PAGE_SIZE,
   addSpecialistService,
@@ -29,6 +31,8 @@ const {
   buildClinicalOrderFromBilling,
   buildClinicalReportCsv,
   buildClinicalReportHtml,
+  calculateClinicalCommission,
+  canDeleteClinicalBillingRecord,
   clinicalReportRows,
   createClinicalSpecialist,
   deleteClinicalSpecialist,
@@ -46,10 +50,11 @@ const {
   updateClinicalSpecialist,
   updateSpecialistService
 } = require("./clinicalLogic");
-const { loadClinicalServicesData, saveClinicalServicesData } = require("./storageClient");
+const { deleteClinicalBillingRecord, loadClinicalServicesData, saveClinicalServicesData } = require("./storageClient");
 
 const h = React.createElement;
 const WORKFLOW_PREFIX = "silhouette.clinicalServices.workflow";
+const DEFAULT_SPLIT_PAYMENTS = Object.freeze({ cash: 0, pos: 0, transfer: 0 });
 
 function renderPortal(node) {
   if (typeof document !== "undefined" && document.body) return ReactDOM.createPortal(node, document.body);
@@ -231,10 +236,10 @@ function ClinicalPatientDetailsStep({ billingData, currentUser, specialist, onCh
             key: source,
             type: "button",
             className: `billing-option-card horizontal ${billingData.referralSource === source ? "active" : ""}`,
-            onClick: () => onChange({ referralSource: source, referredBy: referralLabel(source), referringHospital: "Clinical Services" })
+            onClick: () => onChange({ referralSource: source, referredBy: referralLabel(source, specialist), referringHospital: "Clinical Services" })
           },
             h("span", { className: "billing-option-icon" }, source === CLINICAL_REFERRAL_SOURCES.DOCTOR ? "DR" : "CO"),
-            h("span", null, h("strong", null, referralLabel(source)), h("small", null, source === CLINICAL_REFERRAL_SOURCES.DOCTOR ? "Doctor referral commission applies" : "Company referral commission applies"))
+            h("span", null, h("strong", null, referralLabel(source, specialist)), h("small", null, source === CLINICAL_REFERRAL_SOURCES.DOCTOR ? "Doctor referral commission applies" : "Company referral commission applies"))
           ))
         )
       ),
@@ -246,14 +251,241 @@ function ClinicalPatientDetailsStep({ billingData, currentUser, specialist, onCh
   );
 }
 
+function ClinicalCommissionPreview({ specialist, billingData }) {
+  const referralSource = billingData.referralSource || CLINICAL_REFERRAL_SOURCES.DOCTOR;
+  const commission = calculateClinicalCommission(specialist, billingData.selectedServices || [], referralSource, { discount: billingData.discount });
+  return h("section", { className: "module-panel clinical-commission-preview" },
+    h("div", { className: "module-header-row" },
+      h("div", null, h("h3", null, "Commission Preview"), h("p", { className: "module-muted" }, "Live calculation from selected service, referral source, and VIP price.")),
+      h("span", { className: "analysis-report-badge" }, referralLabel(referralSource, specialist))
+    ),
+    h("div", { className: "module-stat-grid" },
+      h(Card, { label: "Doctor Commission", value: formatCurrency(commission.doctorCommission) }),
+      h(Card, { label: "Company Profit", value: formatCurrency(commission.companyProfit) })
+    ),
+    commission.lines.length ? h("div", { className: "clinical-commission-lines" }, commission.lines.map((line) => h("div", { key: `${line.serviceId || line.service}-${line.servicePrice}`, className: "clinical-commission-line" },
+      h("span", null, line.service),
+      h("strong", null, `${formatCurrency(line.doctorCommission)} / ${formatCurrency(line.companyProfit)}`),
+      h("small", null, line.commissionType === CLINICAL_COMMISSION_TYPES.PERCENTAGE ? "Percentage split" : "Fixed amount")
+    ))) : h("div", { className: "module-empty" }, "Select a service to preview commission." )
+  );
+}
+
+function DeleteClinicalBillingModal({ record, onCancel, onConfirm }) {
+  if (!record) return null;
+  return renderPortal(h("div", { className: "modal-overlay react-fullscreen-modal record-delete-overlay clinical-delete-overlay", onClick: onCancel },
+    h("div", { className: "modal-content record-delete-card clinical-delete-card", onClick: (event) => event.stopPropagation() },
+      h("div", { className: "record-delete-icon" }, "!"),
+      h("div", { className: "dashboard-modal-header record-delete-header" },
+        h("div", null,
+          h("h3", null, "Delete Billing Record?"),
+          h("p", null, "You are about to permanently delete this specialist billing record.")
+        )
+      ),
+      h("div", { className: "record-delete-summary" },
+        h("div", null, h("span", null, "Patient"), h("strong", null, record.patientName || "Unknown Patient")),
+        h("div", null, h("span", null, "Specialist"), h("strong", null, record.specialistName || record.specialistId || "Clinical Specialist")),
+        h("div", null, h("span", null, "Receipt"), h("strong", null, record.receiptNumber || "-")),
+        h("div", null, h("span", null, "Billing Amount"), h("strong", null, formatCurrency(record.total || 0)))
+      ),
+      h("div", { className: "record-delete-warning clinical-delete-warning" },
+        h("p", null, "This action will immediately update:"),
+        h("ul", null,
+          ["Dashboard", "Reports", "Analytics", "Monthly Totals", "Revenue", "Doctor Commission", "Company Profit"].map((item) => h("li", { key: item }, item))
+        ),
+        h("p", null, "This action cannot be undone.")
+      ),
+      h("div", { className: "modal-footer-actions" },
+        h("button", { type: "button", className: "react-secondary-button", onClick: onCancel }, "Cancel"),
+        h("button", { type: "button", className: "react-secondary-button danger", onClick: onConfirm }, "Delete Record")
+      )
+    )
+  ));
+}
+
+function buildClinicalRecordView(record) {
+  const services = Array.isArray(record && record.services) ? record.services : [];
+  return {
+    id: record && record.id,
+    patientName: record && record.patientName ? record.patientName : "Unknown Patient",
+    pid: record && record.pid ? record.pid : "N/A",
+    contact: record && (record.contact || record.phone) ? (record.contact || record.phone) : "N/A",
+    date: record && record.date ? new Date(record.date).toLocaleDateString("en-CA") : "N/A",
+    time: record && record.time ? record.time : "N/A",
+    services: services.map((service) => ({
+      name: service && service.name ? service.name : "Unnamed Service",
+      category: service && service.category ? service.category : "",
+      price: Number(service && service.price || 0)
+    })),
+    discount: Number(record && record.discount || 0),
+    total: Number(record && record.total || 0),
+    status: record && record.status ? record.status : "N/A",
+    paymentStatus: record && record.paymentStatus ? record.paymentStatus : "N/A",
+    amountPaid: Number(record && record.amountPaid || 0),
+    balance: Number(record && record.balance || 0),
+    paymentMethod: record && record.paymentMethod ? record.paymentMethod : "cash",
+    splitPayments: record && record.splitPayments ? record.splitPayments : null,
+    referral: record && (record.referralSourceLabel || record.referredBy) ? (record.referralSourceLabel || record.referredBy) : "N/A",
+    specialist: record && record.specialistName ? record.specialistName : "Clinical Specialist",
+    staffName: record && record.staffName ? record.staffName : "N/A",
+    receiptNumber: record && record.receiptNumber ? record.receiptNumber : "N/A",
+    doctorCommission: Number(record && record.doctorCommission || 0),
+    companyProfit: Number(record && record.companyProfit || 0),
+    hasOutstandingPayment: record && record.paymentStatus === "installment" && Number(record.balance || 0) > 0
+  };
+}
+
+function toClinicalPaymentAmount(value) {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function updateClinicalRecordPaymentMethod(record, method) {
+  if (!record) return null;
+  const splitPayments = method === "split"
+    ? { ...DEFAULT_SPLIT_PAYMENTS, ...(record.splitPayments || {}) }
+    : null;
+  return {
+    ...record,
+    paymentMethod: method,
+    splitPayments
+  };
+}
+
+function updateClinicalRecordSplitPayment(record, method, value) {
+  if (!record) return null;
+  const splitPayments = {
+    ...DEFAULT_SPLIT_PAYMENTS,
+    ...(record.splitPayments || {}),
+    [method]: toClinicalPaymentAmount(value)
+  };
+  const amountPaid = Object.values(splitPayments).reduce((sum, amount) => sum + toClinicalPaymentAmount(amount), 0);
+  return {
+    ...record,
+    paymentMethod: "split",
+    splitPayments,
+    amountPaid,
+    balance: Math.max(0, toClinicalPaymentAmount(record.total) - amountPaid),
+    paymentStatus: amountPaid >= toClinicalPaymentAmount(record.total) ? "full" : "installment",
+    status: amountPaid >= toClinicalPaymentAmount(record.total) ? "PAID" : "PENDING"
+  };
+}
+
+function markClinicalRecordFullyPaid(record) {
+  if (!record) return null;
+  return {
+    ...record,
+    status: "PAID",
+    paymentStatus: "full",
+    amountPaid: toClinicalPaymentAmount(record.total),
+    balance: 0
+  };
+}
+
+function ClinicalRecordDetailModal({ record, companyProfile, inventory, currentUser, onClose, onDelete, onPrintReceipt, onPaymentMethodChange, onSplitChange, onMarkPaid }) {
+  if (!record) return null;
+  const view = buildClinicalRecordView(record);
+  const canDelete = canDeleteClinicalBillingRecord(currentUser);
+  return renderPortal(h("div", { className: "modal-overlay react-fullscreen-modal records-detail-overlay clinical-record-detail-overlay", onClick: onClose },
+    h("div", { className: "modal-content records-detail-modal records-detail-card", onClick: (event) => event.stopPropagation() },
+      h("div", { className: "records-modal-header dashboard-modal-header" },
+        h("h3", null, `Record Details: ${view.pid}`),
+        h("div", { className: "records-actions" },
+          h("button", { type: "button", className: "react-primary-button", onClick: (event) => { event.preventDefault(); event.stopPropagation(); onPrintReceipt(record); } }, "Print Receipt"),
+          canDelete ? h("button", { type: "button", className: "react-secondary-button danger", onClick: (event) => { event.preventDefault(); event.stopPropagation(); onDelete(record.id); } }, "Delete") : null,
+          h("button", { type: "button", className: "react-secondary-button", onClick: (event) => { event.preventDefault(); event.stopPropagation(); onClose(); } }, "Close")
+        )
+      ),
+      h("div", { className: "records-detail-grid" },
+        h("div", null, h("strong", null, "Patient: "), view.patientName),
+        h("div", null, h("strong", null, "PID: "), view.pid),
+        h("div", null, h("strong", null, "Phone: "), view.contact),
+        h("div", null, h("strong", null, "Date: "), `${view.date} at ${view.time}`),
+        h("div", null, h("strong", null, "Specialist: "), view.specialist),
+        h("div", null, h("strong", null, "Referral: "), view.referral),
+        h("div", null, h("strong", null, "Processed By: "), view.staffName),
+        h("div", null, h("strong", null, "Receipt: "), view.receiptNumber),
+        h("div", null, h("strong", null, "Status: "), view.status),
+        h("div", null, h("strong", null, "Payment Status: "), view.paymentStatus)
+      ),
+      h("section", null,
+        h("h4", null, "Services Paid For"),
+        h("div", { className: "records-service-list" },
+          view.services.length ? view.services.map((service, index) => h("div", { key: `${service.name}-${index}` },
+            h("span", null, `${service.name}${service.category ? ` (${service.category})` : ""}`),
+            h("strong", null, formatCurrency(service.price || 0))
+          )) : h("p", null, "No services recorded.")
+        )
+      ),
+      h("section", { className: "records-payment-box" },
+        h("h4", null, "Payment Summary"),
+        h("div", null, h("span", null, "Total Bill:"), h("strong", null, formatCurrency(view.total))),
+        h("div", null, h("span", null, "Discount:"), h("strong", null, formatCurrency(view.discount))),
+        h("div", null, h("span", null, "Doctor Commission:"), h("strong", null, formatCurrency(view.doctorCommission))),
+        h("div", null, h("span", null, "Company Profit:"), h("strong", null, formatCurrency(view.companyProfit))),
+        h("div", null, h("span", null, "Payment Method:"), h("select", {
+          value: view.paymentMethod,
+          onChange: (event) => onPaymentMethodChange(record.id, event.target.value)
+        },
+          h("option", { value: "cash" }, "Cash"),
+          h("option", { value: "pos" }, "POS"),
+          h("option", { value: "transfer" }, "Transfer"),
+          h("option", { value: "split" }, "Split Payment")
+        )),
+        view.paymentMethod === "split" ? h("div", { className: "records-split-grid" },
+          ["cash", "pos", "transfer"].map((method) => h("label", { key: method }, method === "pos" ? "POS" : method.charAt(0).toUpperCase() + method.slice(1),
+            h("input", {
+              type: "number",
+              value: view.splitPayments ? (view.splitPayments[method] || "") : "",
+              onChange: (event) => onSplitChange(record.id, method, event.target.value)
+            })
+          ))
+        ) : null,
+        h("div", null, h("span", null, "Amount Paid:"), h("strong", null, formatCurrency(view.amountPaid))),
+        h("div", null, h("span", null, "Balance:"), h("strong", null, formatCurrency(view.balance))),
+        view.hasOutstandingPayment ? h("button", { type: "button", className: "react-primary-button", onClick: () => onMarkPaid(record.id) }, "Mark as Fully Paid & Print Receipt") : null
+      )
+    )
+  ));
+}
+
+function ClinicalReceiptPreviewModal({ order, companyProfile, inventory, onClose }) {
+  if (!order) return null;
+  return renderPortal(h("div", { className: "modal-overlay react-fullscreen-modal receipt-preview-overlay clinical-receipt-preview-overlay", onClick: onClose },
+    h("div", { className: "modal-content receipt-preview-modal records-detail-card", onClick: (event) => event.stopPropagation() },
+      h("div", { className: "records-modal-header dashboard-modal-header" },
+        h("h3", null, "Receipt Preview"),
+        h("button", { type: "button", className: "react-secondary-button", onClick: (event) => { event.preventDefault(); event.stopPropagation(); onClose(); } }, "Close")
+      ),
+      h("iframe", {
+        title: "Clinical Receipt Preview",
+        srcDoc: buildReceiptHTML(order, companyProfile, inventory)
+      }),
+      h("button", {
+        type: "button",
+        className: "react-primary-button",
+        onClick: (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          const frame = document.querySelector("iframe[title='Clinical Receipt Preview']");
+          if (frame && frame.contentWindow) {
+            frame.contentWindow.focus();
+            frame.contentWindow.print();
+          }
+        }
+      }, "Print")
+    )
+  ));
+}
+
 function ClinicalBilling({ data, specialist, currentUser, electronAPI, onDataChange }) {
   const restored = React.useMemo(() => readWorkflowState(specialist.id, currentUser), [specialist.id]);
   const initialBilling = React.useMemo(() => ({
     ...createDefaultBillingData(currentUser),
     referralSource: CLINICAL_REFERRAL_SOURCES.DOCTOR,
-    referredBy: referralLabel(CLINICAL_REFERRAL_SOURCES.DOCTOR),
+    referredBy: referralLabel(CLINICAL_REFERRAL_SOURCES.DOCTOR, specialist),
     referringHospital: "Clinical Services"
-  }), [currentUser]);
+  }), [currentUser, specialist.name]);
   const [step, setStep] = React.useState(restored ? restored.step : 1);
   const [billingData, setBillingData] = React.useState(restored ? restored.billingData : initialBilling);
   const [vipMode, setVipMode] = React.useState(restored ? restored.vipMode : false);
@@ -364,8 +596,14 @@ function ClinicalBilling({ data, specialist, currentUser, electronAPI, onDataCha
       ),
       h(StepIndicator, { step }),
       step === 1 ? h(ClinicalPatientDetailsStep, { billingData, currentUser, specialist, onChange: patchBillingData, onNext: () => { patchBillingData({ staffName: currentUser ? currentUser.fullName : billingData.staffName }); setStep(2); }, onCancel: resetWorkflow }) : null,
-      step === 2 ? h(ServiceSelectionStep, { billingData, inventory: specialist.services || [], vipMode, onChange: patchBillingData, onToggleVip: () => setVipMode((value) => !value), onBack: () => setStep(1), onNext: () => setStep(3), onCancel: resetWorkflow }) : null,
-      step === 3 ? h(PaymentStep, { billingData, companyProfile: data.companyProfile, onChange: (next) => setBillingData(ensureBillingDataShape(next, currentUser)), onBack: () => setStep(2), onSubmit: () => submitBilling(false), onCancel: resetWorkflow }) : null,
+      step === 2 ? h(React.Fragment, null,
+        h(ServiceSelectionStep, { billingData, inventory: specialist.services || [], vipMode, onChange: patchBillingData, onToggleVip: () => setVipMode((value) => !value), onBack: () => setStep(1), onNext: () => setStep(3), onCancel: resetWorkflow }),
+        h(ClinicalCommissionPreview, { specialist, billingData })
+      ) : null,
+      step === 3 ? h(React.Fragment, null,
+        h(ClinicalCommissionPreview, { specialist, billingData }),
+        h(PaymentStep, { billingData, companyProfile: data.companyProfile, onChange: (next) => setBillingData(ensureBillingDataShape(next, currentUser)), onBack: () => setStep(2), onSubmit: () => submitBilling(false), onCancel: resetWorkflow })
+      ) : null,
       h(DuplicateWarning, { warning: duplicateWarning, onConfirm: () => { setDuplicateOverrideConfirmed(true); setDuplicateWarning(null); submitBilling(true); }, onCancel: () => setDuplicateWarning(null) }),
       h(ReceiptPreview, { order: receiptOrder, companyProfile: data.companyProfile, inventory: specialist.services || [], onPrint: printReceiptAndFinish, onCancel: finishCompletedBilling }),
       h(BillingSuccessPopup, { visible: successVisible }),
@@ -439,7 +677,7 @@ function getInitialFilters() {
   };
 }
 
-function ClinicalReports({ records, specialist, companyProfile }) {
+function ClinicalReports({ records, specialist, companyProfile, currentUser, onDelete, onOpenRecord }) {
   const [filters, setFilters] = React.useState(getInitialFilters);
   const [page, setPage] = React.useState(1);
   React.useEffect(() => setPage(1), [filters.search, filters.month, filters.year, filters.startDate, filters.endDate]);
@@ -454,6 +692,7 @@ function ClinicalReports({ records, specialist, companyProfile }) {
   const filteredRecords = React.useMemo(() => filterClinicalReportRows(records, filters), [records, filters]);
   const reportRows = React.useMemo(() => clinicalReportRows(filteredRecords), [filteredRecords]);
   const paged = paginateRows(reportRows, page, REPORT_PAGE_SIZE);
+  const canDelete = canDeleteClinicalBillingRecord(currentUser);
 
   function exportRows(rows) {
     downloadTextFile(`${specialist.id}_clinical_report.csv`, buildClinicalReportCsv(rows), "application/vnd.ms-excel");
@@ -484,9 +723,21 @@ function ClinicalReports({ records, specialist, companyProfile }) {
     h(ResponsiveTableContainer, { label: `${specialist.name} clinical reports table` },
       h("table", { className: "module-table" },
         h("thead", null, h("tr", null,
-          ["Patient Name", "Service", "Date", "Payment Method", "Referral Source", "Service Price", "Doctor Commission", "Company Profit", "Staff Who Registered Patient", "Receipt Number"].map((header) => h("th", { key: header }, header))
+          [...["Patient Name", "Service", "Date", "Payment Method", "Referral Source", "Service Price", "Doctor Commission", "Company Profit", "Staff Who Registered Patient", "Receipt Number"], ...(canDelete ? ["Actions"] : [])].map((header) => h("th", { key: header }, header))
         )),
-        h("tbody", null, paged.rows.length === 0 ? h("tr", null, h("td", { colSpan: 10 }, "No clinical records found.")) : paged.rows.map((row) => h("tr", { key: row.id },
+        h("tbody", null, paged.rows.length === 0 ? h("tr", null, h("td", { colSpan: canDelete ? 11 : 10 }, "No clinical records found.")) : paged.rows.map((row) => h("tr", {
+          key: row.id,
+          className: "clinical-report-selectable-row",
+          role: "button",
+          tabIndex: 0,
+          onClick: () => onOpenRecord(row.recordId),
+          onKeyDown: (event) => {
+            if (event.key === "Enter" || event.key === " ") {
+              event.preventDefault();
+              onOpenRecord(row.recordId);
+            }
+          }
+        },
           h("td", null, h("strong", null, row.patientName)),
           h("td", null, row.service),
           h("td", null, row.date),
@@ -496,7 +747,18 @@ function ClinicalReports({ records, specialist, companyProfile }) {
           h("td", null, formatCurrency(row.doctorCommission)),
           h("td", null, formatCurrency(row.companyProfit)),
           h("td", null, row.staffName),
-          h("td", null, row.receiptNumber)
+          h("td", null, row.receiptNumber),
+          canDelete ? h("td", null, row.lineIndex === 0 ? h("button", {
+            type: "button",
+            className: "react-secondary-button danger clinical-trash-button",
+            onClick: (event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              onDelete(row.recordId);
+            },
+            title: "Delete billing record",
+            "aria-label": `Delete billing record ${row.receiptNumber || row.recordId}`
+          }, h(Trash2, { size: 16, "aria-hidden": "true" })) : null) : null
         )))
       )
     ),
@@ -510,12 +772,50 @@ function ClinicalReports({ records, specialist, companyProfile }) {
   );
 }
 
-function ServiceFormModal({ service, onSave, onClose }) {
-  const [form, setForm] = React.useState(() => ({
+function commissionRuleSummary(rule = {}) {
+  if (rule.type === CLINICAL_COMMISSION_TYPES.PERCENTAGE) {
+    return `Percentage | Company ref: ${Number(rule.companyReferral && rule.companyReferral.companyPercent || 0)}% company / ${Number(rule.companyReferral && rule.companyReferral.doctorPercent || 0)}% doctor | Specialist ref: ${Number(rule.specialistReferral && rule.specialistReferral.doctorPercent || 0)}% doctor / ${Number(rule.specialistReferral && rule.specialistReferral.companyPercent || 0)}% company`;
+  }
+  return `Fixed | Doctor: ${formatCurrency(rule.doctorCommission || 0)}`;
+}
+
+function ruleFormFromService(service) {
+  const rule = service && service.commissionRule ? service.commissionRule : { type: CLINICAL_COMMISSION_TYPES.FIXED, doctorCommission: 0 };
+  return {
     name: service ? service.name || "" : "",
     category: service ? service.category || "Clinical Services" : "Clinical Services",
-    price: service ? String(service.price || 0) : ""
-  }));
+    price: service ? String(service.price || 0) : "",
+    commissionType: rule.type || CLINICAL_COMMISSION_TYPES.FIXED,
+    doctorCommission: String(rule.doctorCommission || 0),
+    companyReferralCompanyPercent: String((rule.companyReferral && rule.companyReferral.companyPercent) || 60),
+    companyReferralDoctorPercent: String((rule.companyReferral && rule.companyReferral.doctorPercent) || 40),
+    specialistReferralDoctorPercent: String((rule.specialistReferral && rule.specialistReferral.doctorPercent) || 60),
+    specialistReferralCompanyPercent: String((rule.specialistReferral && rule.specialistReferral.companyPercent) || 40)
+  };
+}
+
+function buildCommissionRuleFromForm(form) {
+  if (form.commissionType === CLINICAL_COMMISSION_TYPES.PERCENTAGE) {
+    return {
+      type: CLINICAL_COMMISSION_TYPES.PERCENTAGE,
+      companyReferral: {
+        companyPercent: Number(form.companyReferralCompanyPercent) || 0,
+        doctorPercent: Number(form.companyReferralDoctorPercent) || 0
+      },
+      specialistReferral: {
+        doctorPercent: Number(form.specialistReferralDoctorPercent) || 0,
+        companyPercent: Number(form.specialistReferralCompanyPercent) || 0
+      }
+    };
+  }
+  return {
+    type: CLINICAL_COMMISSION_TYPES.FIXED,
+    doctorCommission: Number(form.doctorCommission) || 0
+  };
+}
+
+function ServiceFormModal({ service, onSave, onClose }) {
+  const [form, setForm] = React.useState(() => ruleFormFromService(service));
   const [error, setError] = React.useState("");
   const editing = Boolean(service);
 
@@ -531,7 +831,11 @@ function ServiceFormModal({ service, onSave, onClose }) {
       setError("Enter a valid service price.");
       return;
     }
-    const result = onSave({ name, category: form.category || "Clinical Services", price });
+    if (form.commissionType === CLINICAL_COMMISSION_TYPES.FIXED && ((Number(form.doctorCommission) || 0) < 0)) {
+      setError("Doctor commission cannot be negative.");
+      return;
+    }
+    const result = onSave({ name, category: form.category || "Clinical Services", price, commissionRule: buildCommissionRuleFromForm(form) });
     if (result && result.ok === false) {
       setError(result.error || "Unable to save service.");
       return;
@@ -542,14 +846,36 @@ function ServiceFormModal({ service, onSave, onClose }) {
   return renderPortal(h("div", { className: "modal-overlay react-fullscreen-modal clinical-config-overlay", onClick: onClose },
     h("form", { className: "modal-content module-modal clinical-config-modal", onClick: (event) => event.stopPropagation(), onSubmit: submit },
       h("div", { className: "dashboard-modal-header" },
-        h("div", null, h("h3", null, editing ? "Edit Service" : "Add Service"), h("p", { className: "module-muted" }, "Service names and prices are used in this specialist's billing workflow.")),
+        h("div", null, h("h3", null, editing ? "Edit Service" : "Add Service"), h("p", { className: "module-muted" }, "Configure price and commission for this specialist's service.")),
         h("button", { type: "button", className: "react-secondary-button", onClick: onClose }, "Close")
       ),
       error ? h("div", { className: "module-error" }, error) : null,
       h("div", { className: "module-form-grid" },
         h("label", null, "Service Name", h("input", { value: form.name, onChange: (event) => setForm({ ...form, name: event.target.value }), placeholder: "Service name", autoFocus: true })),
         h("label", null, "Category", h("input", { value: form.category, onChange: (event) => setForm({ ...form, category: event.target.value }), placeholder: "Clinical Services" })),
-        h("label", null, "Price", h("input", { type: "number", min: "0", step: "1", value: form.price, onChange: (event) => setForm({ ...form, price: event.target.value }), placeholder: "0" }))
+        h("label", null, "Default Service Price", h("input", { type: "number", min: "0", step: "1", value: form.price, onChange: (event) => setForm({ ...form, price: event.target.value }), placeholder: "0" })),
+        h("label", null, "Commission Type", h("select", { value: form.commissionType, onChange: (event) => setForm({ ...form, commissionType: event.target.value }) },
+          h("option", { value: CLINICAL_COMMISSION_TYPES.FIXED }, "Fixed Amount"),
+          h("option", { value: CLINICAL_COMMISSION_TYPES.PERCENTAGE }, "Percentage Split")
+        ))
+      ),
+      form.commissionType === CLINICAL_COMMISSION_TYPES.FIXED ? h("div", { className: "module-form-grid" },
+        h("label", null, "Doctor Commission", h("input", { type: "number", min: "0", step: "1", value: form.doctorCommission, onChange: (event) => setForm({ ...form, doctorCommission: event.target.value }) }))
+      ) : h("div", { className: "module-two-col clinical-commission-config-grid" },
+        h("section", { className: "module-subpanel" },
+          h("h4", null, "When Company Referred"),
+          h("div", { className: "module-form-grid" },
+            h("label", null, "Company %", h("input", { type: "number", min: "0", max: "100", step: "1", value: form.companyReferralCompanyPercent, onChange: (event) => setForm({ ...form, companyReferralCompanyPercent: event.target.value }) })),
+            h("label", null, "Doctor %", h("input", { type: "number", min: "0", max: "100", step: "1", value: form.companyReferralDoctorPercent, onChange: (event) => setForm({ ...form, companyReferralDoctorPercent: event.target.value }) }))
+          )
+        ),
+        h("section", { className: "module-subpanel" },
+          h("h4", null, "When Specialist Referred"),
+          h("div", { className: "module-form-grid" },
+            h("label", null, "Doctor %", h("input", { type: "number", min: "0", max: "100", step: "1", value: form.specialistReferralDoctorPercent, onChange: (event) => setForm({ ...form, specialistReferralDoctorPercent: event.target.value }) })),
+            h("label", null, "Company %", h("input", { type: "number", min: "0", max: "100", step: "1", value: form.specialistReferralCompanyPercent, onChange: (event) => setForm({ ...form, specialistReferralCompanyPercent: event.target.value }) }))
+          )
+        )
       ),
       h("div", { className: "modal-footer-actions" },
         h("button", { type: "button", className: "react-secondary-button", onClick: onClose }, "Cancel"),
@@ -558,7 +884,6 @@ function ServiceFormModal({ service, onSave, onClose }) {
     )
   ));
 }
-
 function SpecialistServicesManager({ data, specialist, onPersist }) {
   const [serviceModal, setServiceModal] = React.useState(null);
   const [profileForm, setProfileForm] = React.useState({ name: specialist.name || "", status: specialist.status || "Active" });
@@ -608,16 +933,21 @@ function SpecialistServicesManager({ data, specialist, onPersist }) {
     ),
     h(ResponsiveTableContainer, { label: `${specialist.name} services table` },
       h("table", { className: "module-table" },
-        h("thead", null, h("tr", null, h("th", null, "Service"), h("th", null, "Category"), h("th", null, "Price"), h("th", null, "Actions"))),
-        h("tbody", null, services.length === 0 ? h("tr", null, h("td", { colSpan: 4 }, "No services configured.")) : services.map((service) => h("tr", { key: service.id },
-          h("td", null, h("strong", null, service.name)),
-          h("td", null, service.category || "Clinical Services"),
-          h("td", null, formatCurrency(service.price || 0)),
-          h("td", null, h("div", { className: "module-actions" },
-            h("button", { type: "button", className: "react-secondary-button", onClick: () => setServiceModal({ service }) }, "Edit"),
-            h("button", { type: "button", className: "react-secondary-button danger", onClick: () => deleteService(service) }, "Delete")
-          ))
-        )))
+        h("thead", null, h("tr", null, h("th", null, "Service"), h("th", null, "Category"), h("th", null, "Default Price"), h("th", null, "Commission"), h("th", null, "Actions"))),
+        h("tbody", null, services.length === 0 ? h("tr", null, h("td", { colSpan: 5 }, "No services configured.")) : services.map((service) => {
+          const commissionRule = (specialist.commissionRules || {})[service.id] || {};
+          const editableService = { ...service, commissionRule };
+          return h("tr", { key: service.id },
+            h("td", null, h("strong", null, service.name)),
+            h("td", null, service.category || "Clinical Services"),
+            h("td", null, formatCurrency(service.price || 0)),
+            h("td", null, commissionRuleSummary(commissionRule)),
+            h("td", null, h("div", { className: "module-actions" },
+              h("button", { type: "button", className: "react-secondary-button", onClick: () => setServiceModal({ service: editableService }) }, "Edit"),
+              h("button", { type: "button", className: "react-secondary-button danger", onClick: () => deleteService(service) }, "Delete")
+            ))
+          );
+        }))
       )
     ),
     serviceModal ? h(ServiceFormModal, { service: serviceModal.service, onSave: saveService, onClose: () => setServiceModal(null) }) : null
@@ -626,22 +956,102 @@ function SpecialistServicesManager({ data, specialist, onPersist }) {
 
 function SpecialistWorkspace({ data, specialistId, currentUser, electronAPI, onBack, onDataChange, onPersist }) {
   const [tab, setTab] = React.useState("dashboard");
+  const [deleteTarget, setDeleteTarget] = React.useState(null);
+  const [deleteError, setDeleteError] = React.useState("");
+  const [selectedRecordId, setSelectedRecordId] = React.useState(null);
+  const [receiptOrder, setReceiptOrder] = React.useState(null);
   const specialist = getSpecialist(data, specialistId);
   const records = getSpecialistRecords(data, specialistId);
+  const selectedRecord = selectedRecordId ? records.find((record) => String(record.id) === String(selectedRecordId)) || null : null;
+
+  React.useEffect(() => {
+    if (!selectedRecordId) return;
+    if (!records.some((record) => String(record.id) === String(selectedRecordId))) {
+      setSelectedRecordId(null);
+    }
+  }, [records, selectedRecordId]);
+
+  async function persistClinicalRecordUpdate(nextRecord) {
+    if (!nextRecord) return;
+    const nextData = ensureClinicalDataShape({
+      ...data,
+      records: (data.records || []).map((record) => String(record.id) === String(nextRecord.id) ? nextRecord : record)
+    });
+    onDataChange(nextData);
+    await saveClinicalServicesData(nextData, electronAPI);
+  }
+
+  function requestDeleteRecord(recordId) {
+    const record = (data.records || []).find((item) => String(item.id) === String(recordId));
+    if (!record) {
+      setDeleteError("Specialist billing record was not found.");
+      return;
+    }
+    setDeleteError("");
+    setDeleteTarget(record);
+  }
+
+  async function confirmDeleteRecord() {
+    if (!deleteTarget) return;
+    const result = await deleteClinicalBillingRecord(deleteTarget.id, { data, currentUser, electronAPI });
+    if (!result || result.success === false) {
+      setDeleteError(result && result.error ? result.error : "Unable to delete specialist billing record.");
+      return;
+    }
+    if (selectedRecordId && String(selectedRecordId) === String(deleteTarget.id)) setSelectedRecordId(null);
+    if (receiptOrder && String(receiptOrder.id) === String(deleteTarget.id)) setReceiptOrder(null);
+    setDeleteTarget(null);
+    setDeleteError("");
+    onDataChange(result.data);
+  }
+
   if (!specialist) return h("section", { className: "react-placeholder-view" }, h("h2", null, "Clinical Services"), h("p", null, "Specialist configuration was not found."));
   return h("section", { className: "react-module clinical-services-module" },
     h("div", { className: "module-title-row" },
       h("div", null, h("h2", null, specialist.name), h("p", { className: "module-muted" }, `${specialist.status || "Active"} | Independent clinical records: ${records.length}`)),
       h("div", { className: "module-actions" }, h("button", { type: "button", className: "react-secondary-button", onClick: onBack }, "Specialists"))
     ),
+    deleteError ? h("div", { className: "module-error" }, deleteError) : null,
     h("div", { className: "module-tabs" },
       ["dashboard", "billing", "services", "reports", "analytics"].map((item) => h("button", { key: item, type: "button", className: tab === item ? "active" : "", onClick: () => setTab(item) }, item.charAt(0).toUpperCase() + item.slice(1)))
     ),
     tab === "dashboard" ? h(SpecialistDashboard, { specialist, records }) : null,
     tab === "billing" ? h(ClinicalBilling, { data, specialist, currentUser, electronAPI, onDataChange }) : null,
     tab === "services" ? h(SpecialistServicesManager, { data, specialist, onPersist }) : null,
-    tab === "reports" ? h(ClinicalReports, { records, specialist, companyProfile: data.companyProfile }) : null,
-    tab === "analytics" ? h(ClinicalAnalytics, { records }) : null
+    tab === "reports" ? h(ClinicalReports, {
+      records,
+      specialist,
+      companyProfile: data.companyProfile,
+      currentUser,
+      onDelete: requestDeleteRecord,
+      onOpenRecord: setSelectedRecordId
+    }) : null,
+    tab === "analytics" ? h(ClinicalAnalytics, { records }) : null,
+    h(ClinicalRecordDetailModal, {
+      record: selectedRecord,
+      companyProfile: data.companyProfile,
+      inventory: specialist.services || [],
+      currentUser,
+      onClose: () => setSelectedRecordId(null),
+      onDelete: requestDeleteRecord,
+      onPrintReceipt: setReceiptOrder,
+      onPaymentMethodChange: async (id, method) => {
+        const record = records.find((item) => String(item.id) === String(id));
+        await persistClinicalRecordUpdate(updateClinicalRecordPaymentMethod(record, method));
+      },
+      onSplitChange: async (id, method, value) => {
+        const record = records.find((item) => String(item.id) === String(id));
+        await persistClinicalRecordUpdate(updateClinicalRecordSplitPayment(record, method, value));
+      },
+      onMarkPaid: async (id) => {
+        const record = records.find((item) => String(item.id) === String(id));
+        const nextRecord = markClinicalRecordFullyPaid(record);
+        await persistClinicalRecordUpdate(nextRecord);
+        if (nextRecord) setReceiptOrder(nextRecord);
+      }
+    }),
+    h(ClinicalReceiptPreviewModal, { order: receiptOrder, companyProfile: data.companyProfile, inventory: specialist.services || [], onClose: () => setReceiptOrder(null) }),
+    h(DeleteClinicalBillingModal, { record: deleteTarget, onCancel: () => setDeleteTarget(null), onConfirm: confirmDeleteRecord })
   );
 }
 
@@ -703,3 +1113,4 @@ function ReactClinicalServicesModule({ currentUser, electronAPI, initialData }) 
 module.exports = {
   ReactClinicalServicesModule
 };
+

@@ -6,10 +6,9 @@ const {
   formatCurrency,
   generatePatientUUID,
   prepareBillingSubmission,
-  removeDraftByPid,
   saveDraftToList
 } = require("../billing/billingLogic");
-const { CLINICAL_REFERRAL_SOURCES, DEFAULT_SPECIALISTS } = require("./clinicalConfig");
+const { CLINICAL_COMMISSION_TYPES, CLINICAL_REFERRAL_SOURCES, DEFAULT_SPECIALISTS } = require("./clinicalConfig");
 
 const REPORT_PAGE_SIZE = 10;
 
@@ -55,21 +54,6 @@ function uniqueId(base, existingIds = []) {
   return `${normalized}-${index}`;
 }
 
-function mergeSpecialists(stored = [], deletedSpecialistIds = []) {
-  const deleted = new Set((deletedSpecialistIds || []).map((id) => String(id)));
-  const byId = new Map();
-  DEFAULT_SPECIALISTS.forEach((specialist) => {
-    if (!deleted.has(specialist.id)) byId.set(specialist.id, cloneJson(specialist));
-  });
-  (stored || []).forEach((specialist) => {
-    if (!specialist || !specialist.id) return;
-    if (deleted.has(specialist.id)) return;
-    const base = byId.get(specialist.id) || {};
-    byId.set(specialist.id, { ...base, ...cloneJson(specialist) });
-  });
-  return Array.from(byId.values());
-}
-
 function normalizeService(service = {}, specialistId = "specialist", existingIds = []) {
   const name = String(service.name || "").trim();
   const price = Math.max(0, toNumber(service.price));
@@ -82,13 +66,120 @@ function normalizeService(service = {}, specialistId = "specialist", existingIds
   };
 }
 
+function serviceRuleKeys(service = {}) {
+  return [service.id, service.name]
+    .filter((value) => value !== undefined && value !== null && String(value).trim())
+    .map((value) => String(value));
+}
+
+function findCommissionRule(rules = {}, service = {}) {
+  if (!rules || typeof rules !== "object") return null;
+  const keys = serviceRuleKeys(service);
+  for (const key of keys) {
+    if (Object.prototype.hasOwnProperty.call(rules, key)) return rules[key];
+  }
+  const lowerKeys = new Set(keys.map((key) => key.toLowerCase()));
+  const entry = Object.entries(rules).find(([key]) => lowerKeys.has(String(key).toLowerCase()));
+  return entry ? entry[1] : null;
+}
+
+function clampPercent(value, fallback = 0) {
+  return Math.max(0, Math.min(100, toNumber(value, fallback)));
+}
+
+function normalizeSplitPair(pair = {}, defaults = {}) {
+  const hasDoctor = pair.doctorPercent !== undefined;
+  const hasCompany = pair.companyPercent !== undefined;
+  let doctorPercent = clampPercent(hasDoctor ? pair.doctorPercent : defaults.doctorPercent, defaults.doctorPercent || 0);
+  let companyPercent = clampPercent(hasCompany ? pair.companyPercent : defaults.companyPercent, defaults.companyPercent || 0);
+  if (hasDoctor && !hasCompany) companyPercent = Math.max(0, 100 - doctorPercent);
+  if (hasCompany && !hasDoctor) doctorPercent = Math.max(0, 100 - companyPercent);
+  const total = doctorPercent + companyPercent;
+  if (total > 0 && total !== 100) {
+    doctorPercent = (doctorPercent / total) * 100;
+    companyPercent = 100 - doctorPercent;
+  }
+  return { doctorPercent, companyPercent };
+}
+
+function defaultCommissionRule() {
+  return {
+    type: CLINICAL_COMMISSION_TYPES.FIXED,
+    doctorCommission: 0
+  };
+}
+
+function normalizeCommissionRule(rule = {}, service = {}, fallbackRule = null) {
+  const source = rule && typeof rule === "object" ? rule : {};
+  if (!source.type && fallbackRule && fallbackRule.type) {
+    return normalizeCommissionRule(fallbackRule, service, null);
+  }
+  if (source.type === CLINICAL_COMMISSION_TYPES.PERCENTAGE) {
+    return {
+      type: CLINICAL_COMMISSION_TYPES.PERCENTAGE,
+      companyReferral: normalizeSplitPair(source.companyReferral || source.whenCompanyReferred || source.company || {}, { companyPercent: 50, doctorPercent: 50 }),
+      specialistReferral: normalizeSplitPair(source.specialistReferral || source.whenSpecialistReferred || source.doctor || {}, { doctorPercent: 50, companyPercent: 50 })
+    };
+  }
+  if (source.type === CLINICAL_COMMISSION_TYPES.FIXED || source.default || source.doctorCommission !== undefined || source.fixed) {
+    const fixed = source.fixed || source.default || source;
+    return {
+      type: CLINICAL_COMMISSION_TYPES.FIXED,
+      doctorCommission: Math.max(0, toNumber(fixed.doctorCommission))
+    };
+  }
+  return defaultCommissionRule(service);
+}
+
+function normalizeCommissionRulesForSpecialist(specialist = {}, fallbackRules = {}) {
+  const rules = specialist.commissionRules && typeof specialist.commissionRules === "object" ? specialist.commissionRules : {};
+  return (specialist.services || []).reduce((acc, service) => {
+    acc[service.id] = normalizeCommissionRule(findCommissionRule(rules, service), service, findCommissionRule(fallbackRules, service));
+    return acc;
+  }, {});
+}
+
+function normalizeSpecialist(specialist = {}, fallback = {}) {
+  const id = String(specialist.id || fallback.id || "specialist");
+  const rawServices = Array.isArray(specialist.services) ? specialist.services : Array.isArray(fallback.services) ? fallback.services : [];
+  const services = rawServices.map((service, index) => normalizeService(service, id, rawServices.slice(0, index).map((item) => item.id)));
+  const shaped = {
+    ...fallback,
+    ...cloneJson(specialist),
+    id,
+    name: specialist.name || fallback.name || id,
+    status: specialist.status || fallback.status || "Active",
+    services
+  };
+  shaped.commissionRules = normalizeCommissionRulesForSpecialist(shaped, fallback.commissionRules || {});
+  return shaped;
+}
+
+function mergeSpecialists(stored = [], deletedSpecialistIds = []) {
+  const deleted = new Set((deletedSpecialistIds || []).map((id) => String(id)));
+  const byId = new Map();
+  DEFAULT_SPECIALISTS.forEach((specialist) => {
+    if (!deleted.has(specialist.id)) byId.set(specialist.id, normalizeSpecialist(cloneJson(specialist)));
+  });
+  (stored || []).forEach((specialist) => {
+    if (!specialist || !specialist.id || deleted.has(specialist.id)) return;
+    const base = byId.get(specialist.id) || {};
+    byId.set(specialist.id, normalizeSpecialist({ ...base, ...cloneJson(specialist) }, base));
+  });
+  return Array.from(byId.values());
+}
+
 function ensureClinicalDataShape(data = {}) {
   const deletedSpecialistIds = Array.isArray(data.deletedSpecialistIds) ? data.deletedSpecialistIds.map((id) => String(id)) : [];
+  const deletedRecordIds = Array.isArray(data.deletedRecordIds) ? data.deletedRecordIds.map((id) => String(id)) : [];
+  const deletedRecords = new Set(deletedRecordIds);
   return {
     specialists: mergeSpecialists(data.specialists, deletedSpecialistIds),
     deletedSpecialistIds,
-    records: Array.isArray(data.records) ? data.records : [],
+    deletedRecordIds,
+    records: (Array.isArray(data.records) ? data.records : []).filter((record) => record && !deletedRecords.has(String(record.id || record.receiptNumber || ""))),
     drafts: Array.isArray(data.drafts) ? data.drafts : [],
+    auditLog: Array.isArray(data.auditLog) ? data.auditLog : [],
     companyProfile: data.companyProfile || {},
     moduleData: true,
     moduleName: "clinical-services",
@@ -120,15 +211,13 @@ function createClinicalSpecialist(data = {}, input = {}) {
   const name = String(input.name || "").trim();
   if (!name) return { ok: false, error: "Specialist name is required.", data: shaped };
   const id = input.id || uniqueId(name, shaped.specialists.map((specialist) => specialist.id));
-  const specialist = {
+  const specialist = normalizeSpecialist({
     id,
     name,
     status: input.status || "Active",
-    services: (Array.isArray(input.services) ? input.services : []).map((service, index, services) =>
-      normalizeService(service, id, services.slice(0, index).map((item) => item.id))
-    ),
+    services: Array.isArray(input.services) ? input.services : [],
     commissionRules: input.commissionRules && typeof input.commissionRules === "object" ? input.commissionRules : {}
-  };
+  });
   return {
     ok: true,
     specialist,
@@ -144,13 +233,13 @@ function updateClinicalSpecialist(data = {}, specialistId, patch = {}) {
   let updated = null;
   const specialists = shaped.specialists.map((specialist) => {
     if (specialist.id !== specialistId) return specialist;
-    updated = {
+    updated = normalizeSpecialist({
       ...specialist,
       ...patch,
       id: specialist.id,
       services: Array.isArray(patch.services) ? patch.services : specialist.services,
       commissionRules: patch.commissionRules || specialist.commissionRules || {}
-    };
+    }, specialist);
     return updated;
   });
   return { ok: Boolean(updated), specialist: updated, data: { ...shaped, specialists } };
@@ -164,16 +253,14 @@ function addSpecialistService(data = {}, specialistId, serviceInput = {}) {
     const services = Array.isArray(specialist.services) ? specialist.services : [];
     const service = normalizeService(serviceInput, specialist.id, services.map((item) => item.id));
     added = service;
-    return {
+    return normalizeSpecialist({
       ...specialist,
       services: [...services, service],
       commissionRules: {
         ...(specialist.commissionRules || {}),
-        [service.name]: (specialist.commissionRules || {})[service.name] || {
-          default: { doctorCommission: 0, companyProfit: service.price }
-        }
+        [service.id]: normalizeCommissionRule(serviceInput.commissionRule || serviceInput.commissionConfig || {}, service)
       }
-    };
+    }, specialist);
   });
   return { ok: Boolean(added), service: added, data: { ...shaped, specialists } };
 }
@@ -189,18 +276,14 @@ function updateSpecialistService(data = {}, specialistId, serviceId, patch = {})
     const nextService = normalizeService({ ...existing, ...patch, id: existing.id }, specialist.id, services.map((service) => service.id).filter((id) => id !== existing.id));
     updated = nextService;
     const nextRules = { ...(specialist.commissionRules || {}) };
-    if (existing.name !== nextService.name && nextRules[existing.name]) {
-      nextRules[nextService.name] = nextRules[nextService.name] || nextRules[existing.name];
-      delete nextRules[existing.name];
-    }
-    if (!nextRules[nextService.name]) {
-      nextRules[nextService.name] = { default: { doctorCommission: 0, companyProfit: nextService.price } };
-    }
-    return {
+    const previousRule = findCommissionRule(nextRules, existing);
+    serviceRuleKeys(existing).forEach((key) => delete nextRules[key]);
+    nextRules[nextService.id] = normalizeCommissionRule(patch.commissionRule || patch.commissionConfig || previousRule, nextService);
+    return normalizeSpecialist({
       ...specialist,
       services: services.map((service) => String(service.id) === String(serviceId) ? nextService : service),
       commissionRules: nextRules
-    };
+    }, specialist);
   });
   return { ok: Boolean(updated), service: updated, data: { ...shaped, specialists } };
 }
@@ -214,12 +297,12 @@ function deleteSpecialistService(data = {}, specialistId, serviceId) {
     removed = services.find((service) => String(service.id) === String(serviceId)) || null;
     if (!removed) return specialist;
     const nextRules = { ...(specialist.commissionRules || {}) };
-    delete nextRules[removed.name];
-    return {
+    serviceRuleKeys(removed).forEach((key) => delete nextRules[key]);
+    return normalizeSpecialist({
       ...specialist,
       services: services.filter((service) => String(service.id) !== String(serviceId)),
       commissionRules: nextRules
-    };
+    }, specialist);
   });
   return { ok: Boolean(removed), service: removed, data: { ...shaped, specialists } };
 }
@@ -239,26 +322,70 @@ function getSpecialistDrafts(data, specialistId) {
   return shaped.drafts.filter((draft) => draft.specialistId === specialistId);
 }
 
-function referralLabel(source) {
-  return source === CLINICAL_REFERRAL_SOURCES.COMPANY ? "Referred by Company" : "Referred by Dr. Ngabae";
+function referralLabel(source, specialist) {
+  return source === CLINICAL_REFERRAL_SOURCES.COMPANY ? "Referred by Company" : `Referred by ${(specialist && specialist.name) || "Specialist"}`;
+}
+
+function getConfiguredCommissionRule(specialist, service) {
+  const rules = specialist && specialist.commissionRules;
+  const directRule = findCommissionRule(rules, service);
+  if (directRule) return normalizeCommissionRule(directRule, service);
+  const canonicalService = (specialist && Array.isArray(specialist.services) ? specialist.services : []).find((item) =>
+    String(item.id || "") === String(service && service.id || "") ||
+    String(item.name || "").toLowerCase() === String(service && service.name || "").toLowerCase()
+  );
+  return normalizeCommissionRule(findCommissionRule(rules, canonicalService || service), canonicalService || service);
+}
+
+function getServiceBillingPrice(service) {
+  return service && service.overridePrice != null ? toNumber(service.overridePrice) : toNumber(service && service.price);
+}
+
+function applyDiscountToServices(services = [], discount = 0) {
+  const rows = (services || []).map((service) => ({ ...service, finalBillingPrice: getServiceBillingPrice(service) }));
+  const total = rows.reduce((sum, service) => sum + toNumber(service.finalBillingPrice), 0);
+  const boundedDiscount = Math.max(0, Math.min(total, toNumber(discount)));
+  if (!boundedDiscount || !total) return rows;
+  let allocated = 0;
+  return rows.map((service, index) => {
+    const rawPrice = toNumber(service.finalBillingPrice);
+    const share = index === rows.length - 1 ? boundedDiscount - allocated : (rawPrice / total) * boundedDiscount;
+    allocated += share;
+    return { ...service, finalBillingPrice: Math.max(0, rawPrice - share) };
+  });
 }
 
 function commissionForService(specialist, service, referralSource) {
   const name = service && service.name;
-  const price = service && service.overridePrice != null ? toNumber(service.overridePrice) : toNumber(service && service.price);
-  const rules = (specialist && specialist.commissionRules && specialist.commissionRules[name]) || {};
-  const rule = rules.default || rules[referralSource] || { doctorCommission: 0, companyProfit: price };
-  const doctorCommission = Math.min(price, toNumber(rule.doctorCommission));
+  const price = service && service.finalBillingPrice != null ? toNumber(service.finalBillingPrice) : getServiceBillingPrice(service);
+  const rule = getConfiguredCommissionRule(specialist, service);
+  if (rule.type === CLINICAL_COMMISSION_TYPES.PERCENTAGE) {
+    const split = referralSource === CLINICAL_REFERRAL_SOURCES.COMPANY ? rule.companyReferral : rule.specialistReferral;
+    const doctorCommission = price * (toNumber(split.doctorPercent) / 100);
+    const companyProfit = price * (toNumber(split.companyPercent) / 100);
+    return {
+      service: name || "Service",
+      serviceId: service && service.id,
+      servicePrice: price,
+      commissionType: CLINICAL_COMMISSION_TYPES.PERCENTAGE,
+      doctorCommission,
+      companyProfit
+    };
+  }
+  const doctorCommission = toNumber(rule.doctorCommission);
   return {
     service: name || "Service",
+    serviceId: service && service.id,
     servicePrice: price,
+    commissionType: CLINICAL_COMMISSION_TYPES.FIXED,
     doctorCommission,
-    companyProfit: Math.max(0, price - doctorCommission)
+    companyProfit: price - doctorCommission
   };
 }
 
-function calculateClinicalCommission(specialist, services = [], referralSource) {
-  const lines = (services || []).map((service) => commissionForService(specialist, service, referralSource));
+function calculateClinicalCommission(specialist, services = [], referralSource, options = {}) {
+  const pricedServices = applyDiscountToServices(services, options.discount);
+  const lines = pricedServices.map((service) => commissionForService(specialist, service, referralSource));
   return {
     lines,
     doctorCommission: lines.reduce((sum, line) => sum + line.doctorCommission, 0),
@@ -275,11 +402,11 @@ function generateReceiptNumber(records = [], now = new Date()) {
 function buildClinicalOrderFromBilling({ billingData, specialist, records = [], now = new Date() }) {
   const shaped = ensureBillingDataShape(billingData);
   const referralSource = shaped.referralSource || CLINICAL_REFERRAL_SOURCES.DOCTOR;
-  const commission = calculateClinicalCommission(specialist, shaped.selectedServices, referralSource);
+  const commission = calculateClinicalCommission(specialist, shaped.selectedServices, referralSource, { discount: shaped.discount });
   const order = buildOrderFromBilling({
     billingData: {
       ...shaped,
-      referredBy: referralLabel(referralSource),
+      referredBy: referralLabel(referralSource, specialist),
       referringHospital: "Clinical Services"
     },
     inventory: specialist.services || [],
@@ -293,7 +420,7 @@ function buildClinicalOrderFromBilling({ billingData, specialist, records = [], 
     specialistId: specialist.id,
     specialistName: specialist.name,
     referralSource,
-    referralSourceLabel: referralLabel(referralSource),
+    referralSourceLabel: referralLabel(referralSource, specialist),
     commissionLines: commission.lines,
     doctorCommission: commission.doctorCommission,
     companyProfit: commission.companyProfit,
@@ -390,6 +517,77 @@ function buildClinicalAnalytics(records = [], appDate = new Date()) {
   };
 }
 
+function permissionListAllowsDelete(list) {
+  return Array.isArray(list) && list.some((permission) => [
+    "clinical-services:delete-billing",
+    "clinicalBilling.delete",
+    "deleteClinicalBillingRecord"
+  ].includes(String(permission)));
+}
+
+function canDeleteClinicalBillingRecord(user) {
+  if (!user) return false;
+  if (user.role) return true;
+  const permissions = user.permissions || user.permissionGrants || user.permission || null;
+  if (permissionListAllowsDelete(permissions)) return true;
+  if (permissions && typeof permissions === "object") {
+    return Boolean(
+      permissions.deleteClinicalBillingRecord ||
+      permissions.clinicalBillingDelete ||
+      (permissions.clinicalServices && permissions.clinicalServices.deleteBillingRecords)
+    );
+  }
+  return false;
+}
+
+function buildClinicalDeletionAuditEntry(record, currentUser, existingLog = [], now = new Date()) {
+  const services = (record.services || []).map((service) => service.name || String(service)).filter(Boolean).join(", ");
+  return {
+    id: `clinical-delete-${Date.now()}-${(existingLog || []).length + 1}`,
+    timestamp: now instanceof Date ? now.toISOString() : String(now),
+    deletedBy: currentUser && currentUser.fullName ? currentUser.fullName : "Unknown",
+    user: currentUser && currentUser.fullName ? currentUser.fullName : "Unknown",
+    role: currentUser && currentUser.role ? currentUser.role : "Unknown",
+    action: "DELETE_CLINICAL_BILLING_RECORD",
+    specialist: record.specialistName || record.specialistId || "Clinical Specialist",
+    patientName: record.patientName || "Unknown Patient",
+    billingId: record.id || "",
+    receiptNumber: record.receiptNumber || "",
+    service: services || "Clinical Service",
+    billingAmount: toNumber(record.total),
+    doctorCommission: toNumber(record.doctorCommission),
+    companyProfit: toNumber(record.companyProfit),
+    reason: "Deleted Clinical Service Billing",
+    details: `Deleted Clinical Service Billing: ${record.patientName || "Unknown Patient"} | ${record.receiptNumber || record.id || "No receipt"} | ${services || "Clinical Service"}`
+  };
+}
+
+function prepareDeleteClinicalBillingRecord(data = {}, recordId, currentUser, now = new Date()) {
+  const shaped = ensureClinicalDataShape(data);
+  if (!canDeleteClinicalBillingRecord(currentUser)) {
+    return { ok: false, error: "Only logged-in users can delete specialist billing records.", reason: "permission", data: shaped };
+  }
+  const id = String(recordId || "");
+  const record = shaped.records.find((item) => String(item.id) === id || String(item.receiptNumber || "") === id) || null;
+  if (!record) return { ok: false, error: "Specialist billing record was not found.", reason: "not-found", data: shaped };
+  const auditEntry = buildClinicalDeletionAuditEntry(record, currentUser, shaped.auditLog, now);
+  const recordMarker = String(record.id || record.receiptNumber || id);
+  const nextData = ensureClinicalDataShape({
+    ...shaped,
+    deletedRecordIds: Array.from(new Set([...(shaped.deletedRecordIds || []), recordMarker])),
+    records: shaped.records.filter((item) => String(item.id || item.receiptNumber || "") !== recordMarker),
+    auditLog: [auditEntry, ...(shaped.auditLog || [])]
+  });
+  return {
+    ok: true,
+    record,
+    auditEntry,
+    data: nextData,
+    analytics: buildClinicalAnalytics(nextData.records),
+    reports: clinicalReportRows(nextData.records)
+  };
+}
+
 function filterClinicalReportRows(records = [], filters = {}) {
   const search = String(filters.search || "").trim().toLowerCase();
   return (records || []).filter((record) => {
@@ -435,6 +633,8 @@ function clinicalReportRows(records = []) {
       }));
     return lines.map((line, index) => ({
       id: `${record.id}-${index}`,
+      recordId: record.id,
+      lineIndex: index,
       patientName: record.patientName || "",
       service: line.service || ((record.services || [])[index] || {}).name || "",
       date: displayDate(record.date),
@@ -480,6 +680,7 @@ module.exports = {
   buildClinicalReportCsv,
   buildClinicalReportHtml,
   calculateClinicalCommission,
+  canDeleteClinicalBillingRecord,
   clinicalReportRows,
   createClinicalSpecialist,
   deleteClinicalSpecialist,
@@ -487,11 +688,14 @@ module.exports = {
   ensureClinicalDataShape,
   filterClinicalReportRows,
   formatCurrency,
+  getConfiguredCommissionRule,
   getSpecialist,
   getSpecialistDrafts,
   getSpecialistRecords,
+  normalizeCommissionRule,
   paginateRows,
   prepareClinicalSubmission,
+  prepareDeleteClinicalBillingRecord,
   referralLabel,
   removeClinicalDraftByPid,
   saveClinicalDraftToList,
