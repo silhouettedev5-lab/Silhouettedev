@@ -5,6 +5,7 @@ const { createStorage } = require("./storage");
 let storage = null;
 let storageKey = "";
 const workerStartedAt = Date.now();
+const performanceDebugEnabled = process.env.SILHOUETTE_DEBUG_PERF === "1";
 
 function workerElapsed() {
   return Date.now() - workerStartedAt;
@@ -16,6 +17,7 @@ function workerMemorySummary() {
 }
 
 function logWorkerPerf(label, details = "") {
+  if (!performanceDebugEnabled) return;
   const suffix = details ? ` ${details}` : "";
   console.log(`[PERF] Save worker ${label}: ${workerElapsed()}ms ${workerMemorySummary()}${suffix}`);
 }
@@ -108,6 +110,16 @@ process.on("message", async (message) => {
         ? await store.searchPatientsAsync(message.query || "", message.options || {})
         : store.searchPatients(message.query || "", message.options || {});
       logWorkerPerf("searchPatients completed", `id=${message.id} duration=${Date.now() - startedAt}ms rows=${Array.isArray(data) ? data.length : 0}`);
+      if (process.send) process.send({ type: "load-result", id: message.id, data: Array.isArray(data) ? data : [] });
+      return;
+    }
+    if (message.type === "search-inventory") {
+      const startedAt = Date.now();
+      logWorkerPerf("searchInventory started", `id=${message.id}`);
+      const data = typeof store.searchInventoryAsync === "function"
+        ? await store.searchInventoryAsync(message.query || "", message.options || {})
+        : store.searchInventory(message.query || "", message.options || {});
+      logWorkerPerf("searchInventory completed", `id=${message.id} duration=${Date.now() - startedAt}ms rows=${Array.isArray(data) ? data.length : 0}`);
       if (process.send) process.send({ type: "load-result", id: message.id, data: Array.isArray(data) ? data : [] });
       return;
     }

@@ -1,6 +1,11 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const performanceDebugEnabled = process.env.SILHOUETTE_DEBUG_PERF === '1';
+
+function logPerf(message) {
+  if (performanceDebugEnabled) console.log(message);
+}
 
 const LOCAL_SCHEMA_VERSION = 2;
 const DEFAULT_BRANCH_ID = process.env.SILHOUETTE_BRANCH_ID || 'BR001';
@@ -192,23 +197,23 @@ function createStorage({ userDataPath, legacyFilePath }) {
     if (!Database) return null;
     ensureDir(storageDir);
     const startedAt = Date.now();
-    console.log(`[PERF] storage.openDb started dbPath=${dbPath}`);
+    logPerf(`[PERF] storage.openDb started dbPath=${dbPath}`);
     db = new Database(dbPath);
-    console.log(`[PERF] storage.openDb connected: ${Date.now() - startedAt}ms`);
+    logPerf(`[PERF] storage.openDb connected: ${Date.now() - startedAt}ms`);
     db.pragma('foreign_keys = ON');
     db.pragma('journal_mode = WAL');
     db.pragma('synchronous = FULL');
-    console.log(`[PERF] storage.openDb pragmas applied: ${Date.now() - startedAt}ms`);
+    logPerf(`[PERF] storage.openDb pragmas applied: ${Date.now() - startedAt}ms`);
     createSchema(db);
-    console.log(`[PERF] storage.openDb schema ensured: ${Date.now() - startedAt}ms`);
+    logPerf(`[PERF] storage.openDb schema ensured: ${Date.now() - startedAt}ms`);
     migrateLocalSyncSchema(db);
-    console.log(`[PERF] storage.openDb sync schema checked: ${Date.now() - startedAt}ms`);
+    logPerf(`[PERF] storage.openDb sync schema checked: ${Date.now() - startedAt}ms`);
     createIndexes(db);
-    console.log(`[PERF] storage.openDb indexes ensured: ${Date.now() - startedAt}ms`);
+    logPerf(`[PERF] storage.openDb indexes ensured: ${Date.now() - startedAt}ms`);
     seedBranch(db);
-    console.log(`[PERF] storage.openDb branch ensured: ${Date.now() - startedAt}ms`);
+    logPerf(`[PERF] storage.openDb branch ensured: ${Date.now() - startedAt}ms`);
     migrateExpensesJsonToSqlite(db);
-    console.log(`[PERF] storage.openDb expenses migration checked: ${Date.now() - startedAt}ms`);
+    logPerf(`[PERF] storage.openDb expenses migration checked: ${Date.now() - startedAt}ms`);
     return db;
   }
 
@@ -834,21 +839,21 @@ function createStorage({ userDataPath, legacyFilePath }) {
   function ensureInitialized() {
     if (initialized) return;
     const startedAt = Date.now();
-    console.log('[PERF] storage.ensureInitialized started');
+    logPerf('[PERF] storage.ensureInitialized started');
     ensureDir(storageDir);
     if (!Database) {
       initialized = true;
-      console.log(`[PERF] storage.ensureInitialized completed without SQLite: ${Date.now() - startedAt}ms`);
+      logPerf(`[PERF] storage.ensureInitialized completed without SQLite: ${Date.now() - startedAt}ms`);
       return;
     }
     const d = openDb();
-    console.log(`[PERF] storage.ensureInitialized openDb ready: ${Date.now() - startedAt}ms`);
+    logPerf(`[PERF] storage.ensureInitialized openDb ready: ${Date.now() - startedAt}ms`);
     if (!hasRelationalData(d)) createSchema(d);
-    console.log(`[PERF] storage.ensureInitialized relational schema checked: ${Date.now() - startedAt}ms`);
+    logPerf(`[PERF] storage.ensureInitialized relational schema checked: ${Date.now() - startedAt}ms`);
     repairRelationalDataFromLegacyIfNeeded(d);
-    console.log(`[PERF] storage.ensureInitialized legacy repair checked: ${Date.now() - startedAt}ms`);
+    logPerf(`[PERF] storage.ensureInitialized legacy repair checked: ${Date.now() - startedAt}ms`);
     initialized = true;
-    console.log(`[PERF] storage.ensureInitialized completed: ${Date.now() - startedAt}ms`);
+    logPerf(`[PERF] storage.ensureInitialized completed: ${Date.now() - startedAt}ms`);
   }
 
   function loadExpensesFromDb(d) {
@@ -892,12 +897,12 @@ function createStorage({ userDataPath, legacyFilePath }) {
       expenses: countRows(d, 'expenses'),
       sync_queue: countRows(d, 'sync_queue')
     };
-    console.log(`[PERF] Startup DB counts: ${Object.entries(stats).map(([key, value]) => `${key}=${value}`).join(' ')}`);
+    logPerf(`[PERF] Startup DB counts: ${Object.entries(stats).map(([key, value]) => `${key}=${value}`).join(' ')}`);
   }
 
   function logLoadStep(label, startedAt, extra = '') {
     const suffix = extra ? ` ${extra}` : '';
-    console.log(`[PERF] storage.loadData ${label}: ${Date.now() - startedAt}ms${suffix}`);
+    logPerf(`[PERF] storage.loadData ${label}: ${Date.now() - startedAt}ms${suffix}`);
   }
 
   function mapUserRow(row) {
@@ -1009,7 +1014,7 @@ function createStorage({ userDataPath, legacyFilePath }) {
       users: users.length,
       companyProfile: profile ? 1 : 0
     };
-    console.log(`[PERF] storage.loadStartupData completed: ${Date.now() - loadStartedAt}ms users=${users.length} companyProfile=${counts.companyProfile}`);
+    logPerf(`[PERF] storage.loadStartupData completed: ${Date.now() - loadStartedAt}ms users=${users.length} companyProfile=${counts.companyProfile}`);
     return {
       users,
       companyProfile: mapCompanyProfileRow(profile) || {},
@@ -1111,7 +1116,7 @@ function createStorage({ userDataPath, legacyFilePath }) {
       .map(mapAuditRow);
     const users = d.prepare("SELECT DISTINCT user FROM audit_logs WHERE user IS NOT NULL AND user <> '' ORDER BY user").all().map((row) => row.user);
     const actions = d.prepare("SELECT DISTINCT action FROM audit_logs WHERE action IS NOT NULL AND action <> '' ORDER BY action").all().map((row) => row.action);
-    console.log(`[PERF] storage.loadAuditPage completed: ${Date.now() - startedAt}ms page=${normalized.page} pageSize=${normalized.pageSize} rows=${auditLog.length} total=${total}`);
+    logPerf(`[PERF] storage.loadAuditPage completed: ${Date.now() - startedAt}ms page=${normalized.page} pageSize=${normalized.pageSize} rows=${auditLog.length} total=${total}`);
     return {
       auditLog,
       page: normalized.page,
@@ -1216,7 +1221,7 @@ function createStorage({ userDataPath, legacyFilePath }) {
     `).all(bounds.selectedDate, bounds.nextDate).map((row) => mapOrderRow(row, serviceStmt));
     const dashboardSummary = loadDashboardSummary(d, bounds);
 
-    console.log(`[PERF] storage.loadDashboardData completed: ${Date.now() - startedAt}ms date=${bounds.selectedDate} detailOrders=${orders.length}`);
+    logPerf(`[PERF] storage.loadDashboardData completed: ${Date.now() - startedAt}ms date=${bounds.selectedDate} detailOrders=${orders.length}`);
     return {
       orders,
       dashboardSummary,
@@ -1273,7 +1278,6 @@ function createStorage({ userDataPath, legacyFilePath }) {
   }
 
   function searchPatients(query, options = {}) {
-    const startedAt = Date.now();
     const normalized = normalizePatientSearchOptions(query, options);
     if (normalized.query.length < 2) return [];
     ensureInitialized();
@@ -1288,30 +1292,35 @@ function createStorage({ userDataPath, legacyFilePath }) {
     const d = openDb();
     const prefix = `${escapeLikeValue(normalized.query)}%`;
     const contains = `%${escapeLikeValue(normalized.query)}%`;
-    const serviceStmt = d.prepare('SELECT * FROM order_services WHERE order_pk = ? ORDER BY line_index');
     const seen = new Set();
     const results = [];
 
     function addOrderRows(pattern, remainingLimit) {
       if (remainingLimit <= 0) return;
       const rows = d.prepare(`
-        SELECT o.*, p.contact AS patient_contact
+        SELECT o.*
         FROM orders o
-        LEFT JOIN patients p ON p.id = o.patient_id OR p.pid = o.pid
         WHERE o.patient_name LIKE ? ESCAPE '\\'
            OR o.pid LIKE ? ESCAPE '\\'
            OR o.id LIKE ? ESCAPE '\\'
-           OR p.contact LIKE ? ESCAPE '\\'
-        ORDER BY o.date DESC, o.time DESC, o.record_order DESC
+        ORDER BY
+          CASE
+            WHEN o.pid = ? THEN 0
+            WHEN o.patient_name = ? THEN 1
+            WHEN o.patient_name LIKE ? ESCAPE '\\' THEN 2
+            WHEN o.pid LIKE ? ESCAPE '\\' THEN 3
+            ELSE 4
+          END,
+          o.date DESC, o.time DESC, o.record_order DESC
         LIMIT ?
-      `).all(pattern, pattern, pattern, pattern, remainingLimit * 2);
+      `).all(pattern, pattern, pattern, normalized.query, normalized.query, prefix, prefix, remainingLimit * 2);
       rows.forEach((row) => {
         const orderKey = String(row.id || row.uuid || '');
         const patientKey = String(row.patient_id || row.pid || row.patient_name || '');
         if ((!orderKey && !patientKey) || seen.has(`order:${orderKey}`) || seen.has(`patient:${patientKey}`) || results.length >= normalized.limit) return;
         if (orderKey) seen.add(`order:${orderKey}`);
         if (patientKey) seen.add(`patient:${patientKey}`);
-        results.push(mapOrderRow(row, serviceStmt));
+        results.push(mapPatientSearchRow(row));
       });
     }
 
@@ -1323,9 +1332,18 @@ function createStorage({ userDataPath, legacyFilePath }) {
         WHERE p.patient_name LIKE ? ESCAPE '\\'
            OR p.pid LIKE ? ESCAPE '\\'
            OR p.contact LIKE ? ESCAPE '\\'
-        ORDER BY p.last_seen_at DESC, p.patient_name ASC
+        ORDER BY
+          CASE
+            WHEN p.pid = ? THEN 0
+            WHEN p.patient_name = ? THEN 1
+            WHEN p.patient_name LIKE ? ESCAPE '\\' THEN 2
+            WHEN p.pid LIKE ? ESCAPE '\\' THEN 3
+            WHEN p.contact LIKE ? ESCAPE '\\' THEN 4
+            ELSE 5
+          END,
+          p.last_seen_at DESC, p.patient_name ASC
         LIMIT ?
-      `).all(pattern, pattern, pattern, remainingLimit * 2);
+      `).all(pattern, pattern, pattern, normalized.query, normalized.query, prefix, prefix, prefix, remainingLimit * 2);
       rows.forEach((row) => {
         const key = String(row.patient_id_fallback || row.pid || row.patient_name || '');
         if (!key || seen.has(`patient:${key}`) || results.length >= normalized.limit) return;
@@ -1334,11 +1352,10 @@ function createStorage({ userDataPath, legacyFilePath }) {
       });
     }
 
-    addOrderRows(prefix, normalized.limit);
-    if (results.length < normalized.limit) addPatientRows(prefix, normalized.limit - results.length);
-    if (results.length < normalized.limit) addOrderRows(contains, normalized.limit - results.length);
+    addPatientRows(prefix, normalized.limit);
+    if (results.length < normalized.limit) addOrderRows(prefix, normalized.limit - results.length);
     if (results.length < normalized.limit) addPatientRows(contains, normalized.limit - results.length);
-    console.log(`[PERF] storage.searchPatients completed: ${Date.now() - startedAt}ms queryLength=${normalized.query.length} rows=${results.length}`);
+    if (results.length < normalized.limit) addOrderRows(contains, normalized.limit - results.length);
     return results.slice(0, normalized.limit);
   }
 
@@ -1349,6 +1366,68 @@ function createStorage({ userDataPath, legacyFilePath }) {
           resolve(searchPatients(query, options));
         } catch (err) {
           console.error('[STORAGE] Failed to search patients:', err.message);
+          resolve([]);
+        }
+      });
+    });
+  }
+
+  function normalizeInventorySearchOptions(query, options = {}) {
+    return {
+      query: String(query || '').trim(),
+      limit: Math.min(25, Math.max(1, Number(options.limit) || 20))
+    };
+  }
+
+  function searchInventory(query, options = {}) {
+    const normalized = normalizeInventorySearchOptions(query, options);
+    if (normalized.query.length < 1) return [];
+    ensureInitialized();
+    if (!Database) {
+      const value = normalized.query.toLowerCase();
+      return (loadFromLegacyFile().inventory || [])
+        .filter((item) => [item.name, item.category].some((field) => String(field || '').toLowerCase().includes(value)))
+        .slice(0, normalized.limit)
+        .map((item) => ({ id: item.id, syncId: item.syncId, name: item.name, category: item.category, price: Number(item.price || 0) }));
+    }
+
+    const d = openDb();
+    const escaped = escapeLikeValue(normalized.query);
+    const prefix = `${escaped}%`;
+    const contains = `%${escaped}%`;
+    const rows = d.prepare(`
+      SELECT id, uuid, name, category, price
+      FROM inventory
+      WHERE name LIKE ? ESCAPE '\\' OR category LIKE ? ESCAPE '\\'
+      ORDER BY
+        CASE
+          WHEN lower(name) = lower(?) THEN 0
+          WHEN lower(name) LIKE lower(?) ESCAPE '\\' THEN 1
+          WHEN lower(category) = lower(?) THEN 2
+          WHEN lower(category) LIKE lower(?) ESCAPE '\\' THEN 3
+          ELSE 4
+        END,
+        name COLLATE NOCASE ASC,
+        record_order ASC
+      LIMIT ?
+    `).all(contains, contains, normalized.query, prefix, normalized.query, prefix, normalized.limit);
+    const results = rows.map((row) => ({
+      id: row.id,
+      syncId: row.uuid,
+      name: row.name,
+      category: row.category,
+      price: Number(row.price || 0)
+    }));
+    return results;
+  }
+
+  function searchInventoryAsync(query, options = {}) {
+    return new Promise((resolve) => {
+      setImmediate(() => {
+        try {
+          resolve(searchInventory(query, options));
+        } catch (err) {
+          console.error('[STORAGE] Failed to search inventory:', err.message);
           resolve([]);
         }
       });
@@ -1475,7 +1554,7 @@ function createStorage({ userDataPath, legacyFilePath }) {
     const inventory = d.prepare('SELECT * FROM inventory ORDER BY record_order').all().map(mapInventoryRow);
     const users = d.prepare('SELECT * FROM users ORDER BY record_order').all().map(mapUserRow);
     const profile = d.prepare('SELECT * FROM company_profile WHERE id = 1').get();
-    console.log(`[PERF] storage.loadRecordsPage completed: ${Date.now() - startedAt}ms page=${normalized.page} pageSize=${normalized.pageSize} rows=${orders.length} total=${total}`);
+    logPerf(`[PERF] storage.loadRecordsPage completed: ${Date.now() - startedAt}ms page=${normalized.page} pageSize=${normalized.pageSize} rows=${orders.length} total=${total}`);
     return {
       users,
       prList: [],
@@ -1533,7 +1612,7 @@ function createStorage({ userDataPath, legacyFilePath }) {
     const orders = d.prepare('SELECT * FROM orders ORDER BY date DESC, time DESC, record_order DESC').all().map((row) => mapOrderRow(row, serviceStmt));
     const expenses = loadExpensesFromDb(d);
     const profile = d.prepare('SELECT * FROM company_profile WHERE id = 1').get();
-    console.log(`[PERF] storage.loadAnalysisData completed: ${Date.now() - startedAt}ms orders=${orders.length} prList=${prList.length} inventory=${inventory.length} expenses=${expenses.length}`);
+    logPerf(`[PERF] storage.loadAnalysisData completed: ${Date.now() - startedAt}ms orders=${orders.length} prList=${prList.length} inventory=${inventory.length} expenses=${expenses.length}`);
     return {
       users,
       prList,
@@ -1792,7 +1871,7 @@ function createStorage({ userDataPath, legacyFilePath }) {
       return loadData();
     }
 
-    console.log(`[PERF] storage.loadModuleData completed: ${Date.now() - startedAt}ms module=${moduleKey} users=${result.users.length} prList=${result.prList.length} inventory=${result.inventory.length} orders=${result.orders.length} drafts=${result.drafts.length} expenses=${result.expenses.length}`);
+    logPerf(`[PERF] storage.loadModuleData completed: ${Date.now() - startedAt}ms module=${moduleKey} users=${result.users.length} prList=${result.prList.length} inventory=${result.inventory.length} orders=${result.orders.length} drafts=${result.drafts.length} expenses=${result.expenses.length}`);
     return result;
   }
 
@@ -3509,7 +3588,7 @@ function createStorage({ userDataPath, legacyFilePath }) {
 
     const queueSize = queue.PENDING + queue.PROCESSING + queue.FAILED;
     const failedRecords = recordCounts.failed + queue.FAILED;
-    console.log(`[PERF] storage.getSyncStatus completed: ${Date.now() - startedAt}ms queue=${queueSize} pendingRecords=${recordCounts.pending + queue.PENDING} failedRecords=${failedRecords}`);
+    logPerf(`[PERF] storage.getSyncStatus completed: ${Date.now() - startedAt}ms queue=${queueSize} pendingRecords=${recordCounts.pending + queue.PENDING} failedRecords=${failedRecords}`);
     return {
       branchId: DEFAULT_BRANCH_ID,
       queueSize,
@@ -3550,7 +3629,7 @@ function createStorage({ userDataPath, legacyFilePath }) {
     });
     const queueSize = queue.PENDING + queue.PROCESSING + queue.FAILED;
     const failedRecords = queue.FAILED;
-    console.log(`[PERF] storage.getSyncQueueStatus completed: ${Date.now() - startedAt}ms queue=${queueSize} failedRecords=${failedRecords}`);
+    logPerf(`[PERF] storage.getSyncQueueStatus completed: ${Date.now() - startedAt}ms queue=${queueSize} failedRecords=${failedRecords}`);
     return {
       branchId: DEFAULT_BRANCH_ID,
       queueSize,
@@ -3579,6 +3658,8 @@ function createStorage({ userDataPath, legacyFilePath }) {
     loadModuleDataAsync,
     searchPatients,
     searchPatientsAsync,
+    searchInventory,
+    searchInventoryAsync,
     loadRecordsPage,
     loadRecordsPageAsync,
     updateRecordOrder,

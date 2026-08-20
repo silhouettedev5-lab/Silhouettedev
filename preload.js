@@ -8,6 +8,7 @@ contextBridge.exposeInMainWorld("electronAPI", {
   loadModuleData: (moduleName, options) => ipcRenderer.invoke("load-module-data", moduleName || "", options || {}),
   loadRecordsPage: (options) => ipcRenderer.invoke("load-records-page", options || {}),
   searchPatients: (query, options) => ipcRenderer.invoke("search-patients", query || "", options || {}),
+  searchInventory: (query, options) => ipcRenderer.invoke("search-inventory", query || "", options || {}),
   updateRecordOrder: (payload) => ipcRenderer.invoke("update-record-order", payload || {}),
   deleteRecordOrder: (payload) => ipcRenderer.invoke("delete-record-order", payload || {}),
   loadAnalysisData: () => ipcRenderer.invoke("load-analysis-data"),
@@ -35,7 +36,7 @@ contextBridge.exposeInMainWorld("electronAPI", {
   // Window controls for frameless immersive header
   minimizeApp: () => ipcRenderer.send('window-minimize'),
   maximizeApp: () => ipcRenderer.send('window-maximize'),
-  closeApp: () => ipcRenderer.send('window-close'),
+  closeApp: () => ipcRenderer.invoke('request-window-close'),
   onCloseRequest: (callback) => ipcRenderer.on('react-close-request', (event, ...args) => { try { callback(...args); } catch (e) { console.error('onCloseRequest callback error', e); } }),
   forceCloseApp: (data) => ipcRenderer.invoke('flush-save-and-close', data),
 });

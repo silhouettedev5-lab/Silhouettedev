@@ -6,6 +6,7 @@ const { createCloudSyncEngine } = require("./src/main/sync/syncEngine");
 const { createSyncConfig } = require("./src/main/sync/syncConfig");
 
 const startupStartedAt = Date.now();
+const performanceDebugEnabled = process.env.SILHOUETTE_DEBUG_PERF === "1";
 
 function perfElapsed() {
   return Date.now() - startupStartedAt;
@@ -17,6 +18,7 @@ function memorySummary() {
 }
 
 function logPerf(label, details = "") {
+  if (!performanceDebugEnabled) return;
   const suffix = details ? ` ${details}` : "";
   console.log(`[PERF] ${label}: ${perfElapsed()}ms ${memorySummary()}${suffix}`);
 }
@@ -45,7 +47,7 @@ function createWindow() {
     logPerf("BrowserWindow created");
 
     mainWindow.webContents.on("console-message", (event, level, message, line, sourceId) => {
-      if (String(message || "").startsWith("[PERF]")) {
+      if (performanceDebugEnabled && String(message || "").startsWith("[PERF]")) {
         console.log(message);
       }
     });
@@ -59,7 +61,7 @@ function createWindow() {
     mainWindow.loadFile("index.html").then(() => {
       logPerf("index.html loadFile resolved");
     }).catch((error) => {
-      console.error("[PERF] index.html loadFile failed:", error && error.message ? error.message : error);
+      console.error("[WINDOW] index.html loadFile failed:", error && error.message ? error.message : error);
     });
 
     mainWindow.on('unresponsive', () => {
@@ -393,6 +395,29 @@ function searchPatientsInWorker(query, options) {
   });
 }
 
+function searchInventoryInWorker(query, options) {
+  return new Promise((resolve, reject) => {
+    const worker = getSaveWorker();
+    const id = ++saveWorkerRequestId;
+    logPerf("Worker inventory search request sent", `id=${id}`);
+    saveWorkerCallbacks.set(id, { resolve, reject });
+    worker.send({
+      type: "search-inventory",
+      id,
+      query: query || "",
+      options: options || {},
+      paths: {
+        userDataPath: app.getPath("userData"),
+        legacyFilePath: getLegacyFilePath()
+      }
+    }, (error) => {
+      if (!error) return;
+      saveWorkerCallbacks.delete(id);
+      reject(error);
+    });
+  });
+}
+
 function updateRecordOrderInWorker(payload) {
   return new Promise((resolve, reject) => {
     const worker = getSaveWorker();
@@ -666,6 +691,18 @@ ipcMain.handle("search-patients", async (event, query, options) => {
   }
 });
 
+ipcMain.handle("search-inventory", async (event, query, options) => {
+  try {
+    const startedAt = Date.now();
+    const data = await searchInventoryInWorker(query || "", options || {});
+    logPerf("ipc search-inventory completed", `duration=${Date.now() - startedAt}ms rows=${Array.isArray(data) ? data.length : 0}`);
+    return Array.isArray(data) ? data : [];
+  } catch (error) {
+    console.error("[SEARCH] Inventory search worker failed:", error);
+    return [];
+  }
+});
+
 ipcMain.handle("update-record-order", async (event, payload) => {
   try {
     const result = await updateRecordOrderInWorker(payload || {});
@@ -854,6 +891,26 @@ ipcMain.on('window-maximize', (event) => {
   }
 });
 
+
+async function closeWindowSafely(win, reason = 'renderer-request') {
+  if (isActuallyQuitting) return { success: true, alreadyClosing: true };
+  isActuallyQuitting = true;
+  try {
+    await flushQueuedSaveBeforeLoad();
+  } catch (error) {
+    console.error('[CLOSE] Pending local save did not settle before close:', error && error.message ? error.message : error);
+  }
+  if (cloudSyncEngine) cloudSyncEngine.stop();
+  logPerf('Window close finalized', `reason=${reason}`);
+  if (win && !win.isDestroyed()) win.destroy();
+  app.quit();
+  return { success: true };
+}
+
+ipcMain.handle('request-window-close', async (event) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  return closeWindowSafely(win, 'renderer-titlebar');
+});
 
 ipcMain.handle('flush-save-and-close', async (event, data) => {
   const win = BrowserWindow.fromWebContents(event.sender);

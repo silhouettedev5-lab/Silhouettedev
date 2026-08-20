@@ -39,17 +39,11 @@ function renderPortal(node) {
   return node;
 }
 
-const sectionMotion = {
-  initial: { opacity: 0, y: 20, scale: 0.985 },
-  animate: { opacity: 1, y: 0, scale: 1 },
-  transition: { duration: 0.52, ease: [0.2, 0.9, 0.2, 1] }
-};
+const sectionMotion = {};
 
 const cardMotion = {
-  initial: { opacity: 0, y: 26, scale: 0.96 },
-  animate: { opacity: 1, y: 0, scale: 1 },
-  whileHover: { y: -5, scale: 1.006 },
-  transition: { duration: 0.42, ease: [0.2, 0.9, 0.2, 1] }
+  whileHover: { y: -2 },
+  transition: { duration: 0.12 }
 };
 
 const QUICK_STAT_META = {
@@ -596,7 +590,7 @@ function ReactDashboardModule({ currentUser, electronAPI, initialData, onNavigat
   const financialStatTypes = ["todaysExpenses", "todaysProfit", "monthlyExpenses", "monthlyProfit"];
   const quickPatients = quickStatModal && !financialStatTypes.includes(quickStatModal) ? getQuickStatPatients(data.orders, quickStatModal, selectedDate) : [];
 
-  return h(motion.section, { className: "react-dashboard dashboard-reveal dashboard-premium-canvas", initial: { opacity: 0 }, animate: { opacity: 1 }, transition: { duration: 0.35 } },
+  return h("section", { className: "react-dashboard dashboard-reveal dashboard-premium-canvas" },
     h("span", { className: "dashboard-welcome-sr" }, `Welcome, ${user.fullName}!`),
     error ? h("div", { className: "module-error" }, error) : null,
     h("button", { type: "button", className: "dashboard-refresh-button", onClick: () => setRefreshCount((count) => count + 1), disabled: refreshing }, refreshing ? "Updating..." : "Refresh"),

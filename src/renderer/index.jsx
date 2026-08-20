@@ -5,7 +5,18 @@ const { createRoot } = require("react-dom/client");
 const { App } = require("./App.jsx");
 const { routeFromLocation, shouldMountReact } = require("./routing");
 
+function performanceDebugEnabled() {
+  if (typeof window === "undefined") return false;
+  if (window.__SILHOUETTE_DEBUG_PERF === true) return true;
+  try {
+    return new URLSearchParams(window.location.search).get("debugPerf") === "1" || window.localStorage.getItem("silhouette.debugPerf") === "1";
+  } catch (_) {
+    return false;
+  }
+}
+
 function perfMark(label, details = "") {
+  if (!performanceDebugEnabled()) return;
   if (typeof window !== "undefined" && typeof window.__silhouettePerfMark === "function") {
     window.__silhouettePerfMark(label, details);
     return;
@@ -6300,6 +6311,23 @@ function applyReactShellStyles() {
   perfMark("React shell styles injected", `duration=${Math.round(performance.now() - startedAt)}ms`);
 }
 
+function applyPerformanceStyles() {
+  if (document.getElementById("react-performance-styles")) return;
+  const style = document.createElement("style");
+  style.id = "react-performance-styles";
+  style.textContent = `
+    #react-root .react-shell-header { backdrop-filter: none !important; box-shadow: 0 2px 10px rgba(15, 23, 42, 0.08) !important; }
+    #react-root .dashboard-reveal,
+    #react-root .react-dashboard,
+    #react-root .react-dashboard > * { animation: none !important; }
+    #react-root .dashboard-premium-section,
+    #react-root .dashboard-premium-action-card,
+    #react-root .dashboard-premium-payment-card,
+    #react-root .dashboard-premium-stat-card { box-shadow: 0 4px 14px rgba(15, 23, 42, 0.08) !important; }
+  `;
+  document.head.appendChild(style);
+}
+
 function hideStartupSplash() {
   const splash = document.getElementById("startup-splash");
   if (!splash) return;
@@ -6345,6 +6373,7 @@ function mountReactApp(options = {}) {
   const legacyWrapper = document.getElementById("app-wrapper");
   const rootElement = ensureReactRoot();
   applyReactShellStyles();
+  applyPerformanceStyles();
   const electronAPI = options.electronAPI || window.electronAPI;
   const startupDataPromise = options.startupDataPromise || prefetchStartupData(electronAPI);
 
@@ -6355,16 +6384,19 @@ function mountReactApp(options = {}) {
   try {
     const root = createRoot(rootElement);
     perfMark("React root created");
-    root.render(React.createElement(React.Profiler, {
-      id: "SilhouetteApp",
-      onRender: (id, phase, actualDuration, baseDuration) => {
-        perfMark(`React profiler ${id} ${phase}`, `actual=${Math.round(actualDuration)}ms base=${Math.round(baseDuration)}ms`);
-      }
-    }, React.createElement(App, {
-        initialPath: routeFromLocation(window.location),
-        electronAPI,
-        startupDataPromise
-      })));
+    const appElement = React.createElement(App, {
+      initialPath: routeFromLocation(window.location),
+      electronAPI,
+      startupDataPromise
+    });
+    root.render(performanceDebugEnabled()
+      ? React.createElement(React.Profiler, {
+        id: "SilhouetteApp",
+        onRender: (id, phase, actualDuration, baseDuration) => {
+          perfMark(`React profiler ${id} ${phase}`, `actual=${Math.round(actualDuration)}ms base=${Math.round(baseDuration)}ms`);
+        }
+      }, appElement)
+      : appElement);
     perfMark("React root.render called");
     requestAnimationFrame(() => {
       perfMark("first visible UI rendered");

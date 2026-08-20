@@ -530,7 +530,7 @@ function PatientRecordDetailModal({ order, onClose, onReceipt, nested = false })
   );
 }
 
-function ShellUtilityPanel({ type, appData, onClose, onNavigate }) {
+function ShellUtilityPanel({ type, appData, electronAPI, onClose, onNavigate }) {
   const [query, setQuery] = React.useState("");
   const [selectedTests, setSelectedTests] = React.useState([]);
   const [selectedOrder, setSelectedOrder] = React.useState(null);
@@ -538,12 +538,13 @@ function ShellUtilityPanel({ type, appData, onClose, onNavigate }) {
   const [calendarDate, setCalendarDate] = React.useState(() => new Date().toISOString().slice(0, 10));
   const [calculatorOpen, setCalculatorOpen] = React.useState(false);
   const [activeCalculatorIndex, setActiveCalculatorIndex] = React.useState(0);
-  const inventory = appData && Array.isArray(appData.inventory) ? appData.inventory : [];
+  const [testMatches, setTestMatches] = React.useState([]);
+  const [calculatorLoading, setCalculatorLoading] = React.useState(false);
+  const calculatorRequestRef = React.useRef(0);
   const orders = appData && Array.isArray(appData.orders) ? appData.orders : [];
   const companyProfile = appData && appData.companyProfile ? appData.companyProfile : {};
   const normalized = query.trim().toLowerCase();
-  const debouncedCalculatorQuery = useDebouncedValue(type === "calculator" ? query : "", 250);
-  const testMatches = React.useMemo(() => findCalculatorTestMatches(inventory, debouncedCalculatorQuery, 24), [inventory, debouncedCalculatorQuery]);
+  const debouncedCalculatorQuery = useDebouncedValue(type === "calculator" ? query : "", 200);
   const testMatchGroups = React.useMemo(() => groupCalculatorMatches(testMatches), [testMatches]);
   const patientMatches = normalized
     ? orders.filter((order) => [
@@ -557,13 +558,44 @@ function ShellUtilityPanel({ type, appData, onClose, onNavigate }) {
     : [];
   const total = selectedTests.reduce((sum, item) => sum + Number(item.overridePrice != null ? item.overridePrice : item.price || 0), 0);
   React.useEffect(() => {
-    if (selectedOrder && !orders.some((order) => String(order?.id) === String(selectedOrder?.id))) {
+    if (selectedOrder && orders.length && !orders.some((order) => String(order?.id) === String(selectedOrder?.id))) {
       setSelectedOrder(null);
     }
     if (receiptOrder && !orders.some((order) => String(order?.id) === String(receiptOrder?.id))) {
       setReceiptOrder(null);
     }
   }, [orders, selectedOrder, receiptOrder]);
+
+  React.useEffect(() => {
+    const requestId = ++calculatorRequestRef.current;
+    const searchQuery = debouncedCalculatorQuery.trim();
+    if (!searchQuery) {
+      setTestMatches([]);
+      setCalculatorLoading(false);
+      return undefined;
+    }
+    const api = electronAPI || window.electronAPI;
+    if (!api || typeof api.searchInventory !== "function") {
+      setTestMatches([]);
+      setCalculatorLoading(false);
+      return undefined;
+    }
+    setCalculatorLoading(true);
+    api.searchInventory(searchQuery, { limit: 20 })
+      .then((rows) => {
+        if (requestId === calculatorRequestRef.current) setTestMatches(Array.isArray(rows) ? rows : []);
+      })
+      .catch((error) => {
+        if (requestId === calculatorRequestRef.current) {
+          console.error("[SEARCH] Test calculator search failed:", error);
+          setTestMatches([]);
+        }
+      })
+      .finally(() => {
+        if (requestId === calculatorRequestRef.current) setCalculatorLoading(false);
+      });
+    return undefined;
+  }, [debouncedCalculatorQuery, electronAPI]);
 
   function addCalculatorTest(item) {
     setSelectedTests((current) => [...current, { ...item, originalPrice: item.price, overridePrice: null }]);
@@ -633,12 +665,7 @@ function ShellUtilityPanel({ type, appData, onClose, onNavigate }) {
         )
       ) : null,
       type === "calculator" ? h("div", { className: "calculator-panel-layout" },
-        !Array.isArray(inventory) || inventory.length === 0 ? 
-          h("div", { style: { padding: "20px", color: "#666" } },
-            h("p", null, "Loading test inventory..."),
-            h("small", null, "Tests will appear once the inventory loads.")
-          )
-        : h(React.Fragment, null,
+        h(React.Fragment, null,
           h("div", { className: "calculator-search-card" },
             h("input", {
               className: "shell-panel-input",
@@ -657,17 +684,21 @@ function ShellUtilityPanel({ type, appData, onClose, onNavigate }) {
               "aria-expanded": calculatorOpen && query.trim() ? "true" : "false",
               "aria-controls": "calculator-results"
             }),
-            calculatorOpen && query.trim() && testMatches.length > 0 ? 
+            calculatorOpen && query.trim() && calculatorLoading ? h("div", { className: "module-muted" }, "Searching tests...") : null,
+            calculatorOpen && query.trim() && !calculatorLoading && testMatches.length > 0 ?
               h("div", { 
                 id: "calculator-results", 
                 className: "shell-suggestion-list calculator-suggestion-list grouped", 
                 role: "listbox" 
               },
-                testMatchGroups.map((group) => 
+                (() => {
+                  let matchIndex = 0;
+                  return testMatchGroups.map((group) =>
                   h("div", { key: group.category, className: "calculator-suggestion-group" },
                     h("div", { className: "calculator-suggestion-heading" }, group.category),
-                    group.items.map((item, idx) => 
-                      h("button", {
+                    group.items.map((item) => {
+                      const idx = matchIndex++;
+                      return h("button", {
                         key: `${item.id || item.name}-${idx}`,
                         type: "button",
                         role: "option",
@@ -685,13 +716,14 @@ function ShellUtilityPanel({ type, appData, onClose, onNavigate }) {
                           h("small", null, item.category || "General")
                         ),
                         h("b", null, `${Number(item.price || 0).toLocaleString()}`)
-                      )
-                    )
+                      );
+                    })
                   )
-                )
+                  );
+                })()
               )
             : null,
-            calculatorOpen && query.trim() && testMatches.length === 0 ? 
+            calculatorOpen && query.trim() && !calculatorLoading && testMatches.length === 0 ?
               h("div", { className: "calculator-suggestion-empty" }, 
                 `No tests found for "${query.trim()}"` 
               ) 
@@ -894,57 +926,51 @@ function AppShell({ currentPath, currentUser, appData, onNavigate, onLogout, chi
   const [headerSearch, setHeaderSearch] = React.useState("");
   const [headerMatches, setHeaderMatches] = React.useState([]);
   const [headerSearchLoading, setHeaderSearchLoading] = React.useState(false);
+  const [headerActiveIndex, setHeaderActiveIndex] = React.useState(0);
   const [headerPatient, setHeaderPatient] = React.useState(null);
   const [headerReceipt, setHeaderReceipt] = React.useState(null);
   const [closeConfirmOpen, setCloseConfirmOpen] = React.useState(false);
   const [draftCount, setDraftCount] = React.useState(() => appData && Array.isArray(appData.drafts) ? appData.drafts.length : 0);
   const routes = ROUTES.filter((route) => route.path !== "/legacy");
   const initials = currentUser && currentUser.fullName ? currentUser.fullName.slice(0, 1).toUpperCase() : "S";
-  const orders = React.useMemo(() => appData && Array.isArray(appData.orders) ? appData.orders : [], [appData]);
+  const debouncedHeaderSearch = useDebouncedValue(headerSearch, 200);
+  const headerSearchRequestRef = React.useRef(0);
   const companyProfile = appData && appData.companyProfile ? appData.companyProfile : {};
   const companyLogo = companyProfile.logo || "";
   const companyName = companyProfile.name || "Silhouette";
   React.useEffect(() => {
-    const query = headerSearch.trim();
+    const requestId = ++headerSearchRequestRef.current;
+    const query = debouncedHeaderSearch.trim();
     if (!query) {
       setHeaderMatches([]);
       setHeaderSearchLoading(false);
+      setHeaderActiveIndex(0);
       return undefined;
     }
-
-    const localMatches = findHeaderPatientMatches(orders, query, 10);
-    setHeaderMatches(localMatches);
-    setHeaderSearchLoading(localMatches.length === 0);
-
-    let cancelled = false;
     const api = window.electronAPI;
     if (!api || typeof api.searchPatients !== "function") {
       setHeaderSearchLoading(false);
-      return () => {
-        cancelled = true;
-      };
+      return undefined;
     }
+    setHeaderSearchLoading(true);
     api.searchPatients(query, { limit: 10 })
       .then((rows) => {
-        if (!cancelled) {
-          const remoteMatches = Array.isArray(rows) ? rows : [];
-          setHeaderMatches(remoteMatches.length ? remoteMatches : localMatches);
+        if (requestId === headerSearchRequestRef.current) {
+          setHeaderMatches(Array.isArray(rows) ? rows : []);
+          setHeaderActiveIndex(0);
         }
       })
       .catch((error) => {
-        if (!cancelled) {
+        if (requestId === headerSearchRequestRef.current) {
           console.error("[SEARCH] Patient autocomplete failed:", error);
-          setHeaderMatches(localMatches);
+          setHeaderMatches([]);
         }
       })
       .finally(() => {
-        if (!cancelled) setHeaderSearchLoading(false);
+        if (requestId === headerSearchRequestRef.current) setHeaderSearchLoading(false);
       });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [headerSearch, orders]);
+    return undefined;
+  }, [debouncedHeaderSearch]);
   React.useEffect(() => {
     function requestClose() {
       setCloseConfirmOpen(true);
@@ -958,9 +984,8 @@ function AppShell({ currentPath, currentUser, appData, onNavigate, onLogout, chi
   function confirmAppClose() {
     setCloseConfirmOpen(false);
     const api = window.electronAPI;
-    const data = window.SilhouetteReactData || appData || {};
-    if (api && typeof api.forceCloseApp === "function") {
-      api.forceCloseApp(data).catch((error) => console.error("[CLOSE] Unable to close app:", error));
+    if (api && typeof api.closeApp === "function") {
+      api.closeApp().catch((error) => console.error("[CLOSE] Unable to close app:", error));
       return;
     }
     if (api && typeof api.confirmShutdown === "function") api.confirmShutdown();
@@ -1070,12 +1095,33 @@ function AppShell({ currentPath, currentUser, appData, onNavigate, onLogout, chi
           h("span", null, "\u{1F50D}"),
           h("input", {
             value: headerSearch,
-            onChange: (event) => setHeaderSearch(event.target.value),
-            placeholder: "Search patients, reports, PID, phone..."
+            onChange: (event) => { setHeaderSearch(event.target.value); setHeaderMatches([]); },
+            onKeyDown: (event) => {
+              if (event.key === "Escape") {
+                setHeaderSearch("");
+                setHeaderMatches([]);
+              } else if (event.key === "ArrowDown" && headerMatches.length) {
+                event.preventDefault();
+                setHeaderActiveIndex((index) => Math.min(index + 1, headerMatches.length - 1));
+              } else if (event.key === "ArrowUp" && headerMatches.length) {
+                event.preventDefault();
+                setHeaderActiveIndex((index) => Math.max(index - 1, 0));
+              } else if (event.key === "Enter" && headerMatches.length) {
+                event.preventDefault();
+                setHeaderPatient(headerMatches[headerActiveIndex] || headerMatches[0]);
+                setHeaderSearch("");
+                setHeaderMatches([]);
+              }
+            },
+            placeholder: "Search patients, reports, PID, phone...",
+            autoComplete: "off",
+            role: "combobox",
+            "aria-expanded": Boolean(headerSearch.trim() && (headerMatches.length || headerSearchLoading)),
+            "aria-controls": "header-patient-results"
           }),
-          headerMatches.length || headerSearchLoading ? h("div", { className: "header-search-results" },
+          headerMatches.length || headerSearchLoading ? h("div", { id: "header-patient-results", className: "header-search-results", role: "listbox" },
             headerSearchLoading && !headerMatches.length ? h("div", { className: "module-muted" }, "Searching...") : null,
-            headerMatches.map((order) => h("button", { key: `${order?.id}-${order?.pid}-${order?.date}-${order?.time}`, type: "button", onClick: () => { setHeaderPatient(order); setHeaderSearch(""); setHeaderMatches([]); } },
+            headerMatches.map((order, index) => h("button", { key: `${order?.id}-${order?.pid}-${order?.date}-${order?.time}`, type: "button", role: "option", "aria-selected": index === headerActiveIndex, className: index === headerActiveIndex ? "active" : "", onMouseEnter: () => setHeaderActiveIndex(index), onClick: () => { setHeaderPatient(order); setHeaderSearch(""); setHeaderMatches([]); } },
               h("strong", null, order?.patientName || "Unknown Patient"),
               h("span", null, `${order?.pid || "-"} \u00B7 ${order?.contact || order?.phone || "-"} \u00B7 ${order?.status || "-"}`)
             ))
@@ -1108,7 +1154,7 @@ function AppShell({ currentPath, currentUser, appData, onNavigate, onLogout, chi
       )
     ) : null,
     closeConfirmOpen ? h(CloseConfirmationModal, { onCancel: () => setCloseConfirmOpen(false), onConfirm: confirmAppClose }) : null,
-    h(ShellUtilityPanel, { type: panel, appData, onClose: () => setPanel(null), onNavigate })
+    h(ShellUtilityPanel, { type: panel, appData, electronAPI: window.electronAPI, onClose: () => setPanel(null), onNavigate })
     )
   );
 }

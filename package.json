@@ -7,7 +7,7 @@
     "start": "node scripts/start-electron.js",
     "predist": "npm run build:react",
     "dist": "electron-builder",
-    "build:react": "esbuild src/renderer/index.jsx --bundle --outfile=dist/renderer/react-renderer.js --format=iife --global-name=SilhouetteReactRenderer --platform=browser --loader:.jsx=jsx",
+    "build:react": "esbuild src/renderer/index.jsx --bundle --outfile=dist/renderer/react-renderer.js --format=iife --global-name=SilhouetteReactRenderer --platform=browser --loader:.jsx=jsx --define:process.env.NODE_ENV=\\\"production\\\" --minify",
     "sync:apply-schema": "node scripts/apply-supabase-schema.js",
     "sync:migrate": "cmd /c \"set ELECTRON_RUN_AS_NODE=1&& electron scripts\\migrate-local-to-supabase.js\"",
     "test:sync": "cmd /c \"set ELECTRON_RUN_AS_NODE=1&& electron --test tests\\sync\\*.test.js\"",
