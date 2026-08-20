@@ -4,7 +4,6 @@ const React = require("react");
 const ReactDOM = require("react-dom");
 const {
   addRowNumbers,
-  appendAuditLog,
   buildExportCsv,
   buildReceiptViewModel,
   buildRecordView,
@@ -18,7 +17,7 @@ const {
   replaceOrder,
   toDateString
 } = require("./recordsLogic");
-const { loadRecordsData, saveRecordsData, updatePayment, updateRecordOrder, deleteRecordOrder } = require("./storageClient");
+const { loadRecordsData, updatePayment, deleteRecordOrder } = require("./storageClient");
 const { AssemblyLoader } = require("../shared/CardComponents");
 const { buildReceiptHTML } = require("../billing/receiptTemplate");
 
@@ -167,7 +166,7 @@ function RecordsFilters({ filters, recordsViewDate, onFiltersChange, onDateChang
   );
 }
 
-function RecordDetailModal({ order, companyProfile, inventory, currentUser, onClose, onDelete, onPrintReceipt, onPaymentMethodChange, onSplitChange, onMarkPaid, paymentSaving }) {
+function RecordDetailModal({ order, companyProfile, inventory, currentUser, onClose, onDelete, onPrintReceipt, onPaymentMethodChange, onSplitChange, onMarkPaid, paymentSaving, deleteSaving }) {
   if (!order) return null;
   const view = buildRecordView(order);
   return renderPortal(h("div", { className: "modal-overlay react-fullscreen-modal records-detail-overlay", onClick: onClose },
@@ -176,7 +175,7 @@ function RecordDetailModal({ order, companyProfile, inventory, currentUser, onCl
         h("h3", null, `Record Details: ${view.pid}`),
         h("div", { className: "records-actions" },
           h("button", { type: "button", className: "react-primary-button", onClick: (event) => { event.preventDefault(); event.stopPropagation(); onPrintReceipt(order); } }, "Print Receipt"),
-          h("button", { type: "button", className: "react-secondary-button", onClick: (event) => { event.preventDefault(); event.stopPropagation(); onDelete(order.id); }, disabled: !(currentUser && (currentUser.role === "Admin" || currentUser.role === "Staff")) }, "Delete"),
+          h("button", { type: "button", className: "react-secondary-button", onClick: (event) => { event.preventDefault(); event.stopPropagation(); onDelete(order.id); }, disabled: deleteSaving || !(currentUser && (currentUser.role === "Admin" || currentUser.role === "Staff")) }, deleteSaving ? "Deleting..." : "Delete"),
           h("button", { type: "button", className: "react-secondary-button", onClick: (event) => { event.preventDefault(); event.stopPropagation(); onClose(); } }, "Close")
         )
       ),
@@ -231,10 +230,10 @@ function RecordDetailModal({ order, companyProfile, inventory, currentUser, onCl
     )
   ));
 }
-function DeleteRecordModal({ prepared, onCancel, onConfirm }) {
+function DeleteRecordModal({ prepared, onCancel, onConfirm, deleting }) {
   if (!prepared || !prepared.record) return null;
   const record = prepared.record;
-  return renderPortal(h("div", { className: "modal-overlay react-fullscreen-modal record-delete-overlay", onClick: onCancel },
+  return renderPortal(h("div", { className: "modal-overlay react-fullscreen-modal record-delete-overlay", onClick: deleting ? undefined : onCancel },
     h("div", { className: "modal-content record-delete-card", onClick: (event) => event.stopPropagation() },
       h("div", { className: "record-delete-icon" }, "!"),
       h("div", { className: "dashboard-modal-header record-delete-header" },
@@ -251,8 +250,8 @@ function DeleteRecordModal({ prepared, onCancel, onConfirm }) {
       ),
       h("p", { className: "record-delete-warning" }, prepared.confirmationMessage || "This action cannot be undone."),
       h("div", { className: "modal-footer-actions" },
-        h("button", { type: "button", className: "react-secondary-button", onClick: onCancel }, "Cancel"),
-        h("button", { type: "button", className: "react-secondary-button danger", onClick: onConfirm }, "Delete Record")
+        h("button", { type: "button", className: "react-secondary-button", onClick: onCancel, disabled: deleting }, "Cancel"),
+        h("button", { type: "button", className: "react-secondary-button danger", onClick: onConfirm, disabled: deleting }, deleting ? "Deleting..." : "Delete Record")
       )
     )
   ));
@@ -309,6 +308,8 @@ function ReactRecordsModule({ currentUser, electronAPI, initialData, appDate = n
   const [receiptOrder, setReceiptOrder] = React.useState(null);
   const [exportPreview, setExportPreview] = React.useState(null);
   const [deletePrepared, setDeletePrepared] = React.useState(null);
+  const [deletingId, setDeletingId] = React.useState(null);
+  const deleteInFlightRef = React.useRef(null);
   const [successMessage, setSuccessMessage] = React.useState("");
   const [paymentSavingIds, setPaymentSavingIds] = React.useState(() => new Set());
   const paymentMutationChainsRef = React.useRef(new Map());
@@ -376,40 +377,6 @@ function ReactRecordsModule({ currentUser, electronAPI, initialData, appDate = n
     const timeout = setTimeout(() => setSuccessMessage(""), 3000);
     return () => clearTimeout(timeout);
   }, [successMessage]);
-
-  async function persist(nextData) {
-    setData(nextData);
-    if (typeof window !== "undefined") {
-      window.SilhouetteReactData = nextData;
-      window.dispatchEvent(new CustomEvent("silhouette-data-updated", { detail: { data: nextData } }));
-    }
-    Promise.resolve(saveRecordsData(nextData, electronAPI)).catch((err) => setError(err.message || "Unable to save changes."));
-  }
-
-  async function applyOrderUpdate(result) {
-    if (!result.ok) return;
-    if (serverPaged) {
-      const saved = await updateRecordOrder(result.order, result.audit, currentUser, electronAPI);
-      if (!saved || saved.success === false) {
-        setError(saved && saved.error ? saved.error : "Unable to save record update.");
-        return;
-      }
-      const nextOrder = saved.order || result.order;
-      setData((current) => ({
-        ...(current || {}),
-        orders: replaceOrder(Array.isArray(current?.orders) ? current.orders : [], nextOrder)
-      }));
-      setSuccessMessage("Record updated successfully.");
-      return;
-    }
-    const nextOrders = replaceOrder(Array.isArray(data?.orders) ? data.orders : [], result.order);
-    const nextData = {
-      ...(data || {}),
-      orders: nextOrders,
-      auditLog: appendAuditLog(data?.auditLog, result.audit, currentUser)
-    };
-    await persist(nextData);
-  }
 
   function setPaymentSaving(id, saving) {
     const key = String(id);
@@ -487,8 +454,9 @@ function ReactRecordsModule({ currentUser, electronAPI, initialData, appDate = n
   }
 
   function handleDelete(id) {
-    console.info("[DELETE] Removing patient", id);
+    if (deleteInFlightRef.current) return;
     setSuccessMessage("");
+    setError(null);
     const orders = Array.isArray(data?.orders) ? data.orders : [];
     const prepared = prepareDeleteRecord(orders, id, currentUser);
     if (!prepared.ok) {
@@ -498,42 +466,36 @@ function ReactRecordsModule({ currentUser, electronAPI, initialData, appDate = n
     setDeletePrepared(prepared);
   }
 
-  function confirmDeleteRecord() {
-    if (!deletePrepared) return;
-    console.info("[DELETE] Updating state", deletePrepared?.record?.id || "");
-    const deletedId = deletePrepared?.record?.id;
-    const deletedName = deletePrepared?.record?.patientName || "Patient record";
-    setSelectedId(null);
-    if (receiptOrder && String(receiptOrder?.id) === String(deletedId)) setReceiptOrder(null);
-    setDeletePrepared(null);
-    setSuccessMessage(`${deletedName} deleted successfully.`);
-    if (serverPaged) {
-      deleteRecordOrder(deletedId, deletePrepared?.audit, currentUser, electronAPI)
-        .then((result) => {
-          if (!result || result.success === false) {
-            setSuccessMessage("");
-            setError(result && result.error ? result.error : "Unable to delete record.");
-            return;
-          }
-          setData((current) => ({
-            ...(current || {}),
-            orders: (Array.isArray(current?.orders) ? current.orders : []).filter((order) => String(order?.id) !== String(deletedId)),
-            total: Math.max(0, Number(current?.total || 0) - 1)
-          }));
-        })
-        .catch((err) => {
-          setSuccessMessage("");
-          setError(err.message || "Unable to delete record.");
-        });
-      console.info("[DELETE] State updated successfully", deletedId || "");
-      return;
+  async function confirmDeleteRecord() {
+    const prepared = deletePrepared;
+    const deletedId = prepared?.record?.id;
+    if (!prepared || !deletedId || deleteInFlightRef.current) return;
+    deleteInFlightRef.current = String(deletedId);
+    setDeletingId(String(deletedId));
+    setError(null);
+    try {
+      const result = await deleteRecordOrder(deletedId, prepared.audit, currentUser, electronAPI);
+      if (!result || result.success === false) {
+        throw new Error(result && result.error ? result.error : "Unable to delete record.");
+      }
+      const deletedName = prepared.record.patientName || "Patient record";
+      setData((current) => ({
+        ...(current || {}),
+        orders: (Array.isArray(current?.orders) ? current.orders : []).filter((order) => String(order?.id) !== String(deletedId)),
+        total: Math.max(0, Number(current?.total || 0) - 1)
+      }));
+      setSelectedId(null);
+      if (receiptOrder && String(receiptOrder?.id) === String(deletedId)) setReceiptOrder(null);
+      setDeletePrepared(null);
+      setSuccessMessage(`${deletedName} deleted successfully.`);
+    } catch (error) {
+      // Keep the confirmation and the visible record intact so the user can
+      // retry without reconstructing a destructive action from scratch.
+      setError(error.message || "Unable to delete record.");
+    } finally {
+      deleteInFlightRef.current = null;
+      setDeletingId(null);
     }
-    persist({
-      ...(data || {}),
-      orders: deletePrepared?.nextOrders || [],
-      auditLog: appendAuditLog(data?.auditLog, deletePrepared?.audit, currentUser)
-    });
-    console.info("[DELETE] State updated successfully", deletedId || "");
   }
 
   if (loading && !data) return h(AssemblyLoader, { className: "react-records", panels: 7 });
@@ -635,13 +597,14 @@ function ReactRecordsModule({ currentUser, electronAPI, initialData, appDate = n
         h("button", { type: "button", className: "react-secondary-button", disabled: safePage >= totalPages - 1, onClick: () => setPage((current) => current + 1) }, "Next")
       ) : null
     ),
-    deletePrepared ? h(DeleteRecordModal, { prepared: deletePrepared, onCancel: () => setDeletePrepared(null), onConfirm: confirmDeleteRecord }) : null,
+    deletePrepared ? h(DeleteRecordModal, { prepared: deletePrepared, deleting: String(deletingId || "") === String(deletePrepared.record?.id || ""), onCancel: () => setDeletePrepared(null), onConfirm: confirmDeleteRecord }) : null,
     h(RecordDetailModal, {
       order: selectedOrder,
       companyProfile: safeData.companyProfile,
       inventory: Array.isArray(safeData.inventory) ? safeData.inventory : [],
       currentUser: user,
       paymentSaving: paymentSavingIds.has(String(selectedOrder?.id || "")),
+      deleteSaving: String(deletingId || "") === String(selectedOrder?.id || ""),
       onClose: () => setSelectedId(null),
       onDelete: handleDelete,
       onPrintReceipt: setReceiptOrder,

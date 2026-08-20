@@ -25,6 +25,12 @@ function logPayment(label, details = '') {
   console.log(`[PAYMENT] ${label}${suffix}`);
 }
 
+function logRecordDelete(label, details = '') {
+  if (!performanceDebugEnabled) return;
+  const suffix = details ? ` ${details}` : '';
+  console.log(`[DELETE_RECORD] ${label}${suffix}`);
+}
+
 const LOCAL_SCHEMA_VERSION = 2;
 const DEFAULT_BRANCH_ID = process.env.SILHOUETTE_BRANCH_ID || 'BR001';
 const SYNC_STATUSES = new Set(['pending', 'syncing', 'synced', 'failed']);
@@ -3721,13 +3727,22 @@ function createStorage({ userDataPath, legacyFilePath }) {
     if (!id) return { success: false, error: 'Record id is required.' };
     const audit = payload.audit || {};
     const currentUser = payload.currentUser || {};
+    if (!(currentUser.role === 'Admin' || currentUser.role === 'Staff')) {
+      return { success: false, code: 'permission-denied', error: 'Only admins and staff can delete patient records.' };
+    }
     const d = openDb();
     const now = nowIso();
+    const transactionStartedAt = Date.now();
     let deleted = null;
     let auditRow = null;
     const tx = d.transaction(() => {
+      logRecordDelete('TRANSACTION_BEGIN', `id=${id}`);
       const row = d.prepare('SELECT * FROM orders WHERE id = ?').get(id);
-      if (!row) throw new Error('Record not found.');
+      if (!row) {
+        const error = new Error('Record not found.');
+        error.code = 'not-found';
+        throw error;
+      }
       const services = d.prepare('SELECT * FROM order_services WHERE order_pk = ?').all(row.order_pk);
       services.forEach((service) => {
         enqueueDelete(d, 'order_services', {
@@ -3741,16 +3756,22 @@ function createStorage({ userDataPath, legacyFilePath }) {
         branchId: row.branch_id,
         recordHash: row.record_hash
       }, now);
+      logRecordDelete('SYNC_DELETE_EVENTS_QUEUED', `id=${id} services=${services.length}`);
       d.prepare('DELETE FROM order_services WHERE order_pk = ?').run(row.order_pk);
+      logRecordDelete('SERVICES_DELETED', `id=${id} count=${services.length}`);
       d.prepare('DELETE FROM orders WHERE order_pk = ?').run(row.order_pk);
+      logRecordDelete('ORDER_DELETED', `id=${id}`);
       auditRow = appendAuditRow(d, audit, currentUser, now);
-      deleted = { id: row.id, syncId: row.uuid, patientName: row.patient_name, pid: row.pid };
+      logRecordDelete('AUDIT_WRITTEN', `id=${id}`);
+      deleted = { id: row.id, syncId: row.uuid, serviceCount: services.length };
     });
     try {
       tx();
+      logRecordDelete('COMMIT', `id=${id} duration=${Date.now() - transactionStartedAt}ms`);
       return { success: true, deleted, audit: auditRow };
     } catch (error) {
-      return { success: false, error: error.message };
+      logRecordDelete('ROLLBACK', `id=${id} error=${error.message}`);
+      return { success: false, code: error.code || 'delete-failed', error: error.message };
     }
   }
 

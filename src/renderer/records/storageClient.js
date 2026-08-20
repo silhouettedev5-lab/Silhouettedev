@@ -43,11 +43,6 @@ async function loadRecordsData(electronAPI, options = {}) {
   return result;
 }
 
-async function saveRecordsData(data, electronAPI) {
-  const api = getElectronAPI(electronAPI);
-  return api.saveData(data);
-}
-
 async function updateRecordOrder(order, audit, currentUser, electronAPI) {
   const api = getElectronAPI(electronAPI);
   if (typeof api.updateRecordOrder === "function") {
@@ -74,7 +69,6 @@ async function deleteRecordOrder(id, audit, currentUser, electronAPI) {
 
 module.exports = {
   loadRecordsData,
-  saveRecordsData,
   updatePayment,
   updateRecordOrder,
   deleteRecordOrder

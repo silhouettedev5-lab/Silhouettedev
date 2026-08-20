@@ -35,6 +35,12 @@ function logPayment(label, details = "") {
   console.log(`[PAYMENT] ${label}: ${perfElapsed()}ms${suffix}`);
 }
 
+function logRecordDelete(label, details = "") {
+  if (!performanceDebugEnabled) return;
+  const suffix = details ? ` ${details}` : "";
+  console.log(`[DELETE_RECORD] ${label}: ${perfElapsed()}ms${suffix}`);
+}
+
 function logDraft(label, details = "") {
   if (!performanceDebugEnabled) return;
   const suffix = details ? ` ${details}` : "";
@@ -843,7 +849,9 @@ ipcMain.handle("update-payment", async (event, payload) => {
 
 ipcMain.handle("delete-record-order", async (event, payload) => {
   try {
+    logRecordDelete("IPC_SENT", `bytes=${Buffer.byteLength(JSON.stringify(payload || {}))}`);
     const result = await deleteRecordOrderInWorker(payload || {});
+    logRecordDelete("IPC_RESPONSE", `success=${result && result.success !== false}`);
     if (result && result.success === false) return result;
     requestCloudSync(0);
     return result || { success: true };

@@ -40,6 +40,12 @@ function logPayment(label, details = "") {
   console.log(`[PAYMENT] ${label}: ${workerElapsed()}ms${suffix}`);
 }
 
+function logRecordDelete(label, details = "") {
+  if (!performanceDebugEnabled) return;
+  const suffix = details ? ` ${details}` : "";
+  console.log(`[DELETE_RECORD] ${label}: ${workerElapsed()}ms${suffix}`);
+}
+
 function summarizeData(data = {}) {
   return [
     `users=${Array.isArray(data.users) ? data.users.length : 0}`,
@@ -166,9 +172,9 @@ process.on("message", async (message) => {
     }
     if (message.type === "delete-record-order") {
       const startedAt = Date.now();
-      logWorkerPerf("deleteRecordOrder started", `id=${message.id}`);
+      logRecordDelete("WORKER_RECEIVED", `id=${message.id}`);
       const result = store.deleteRecordOrder(message.payload || {});
-      logWorkerPerf("deleteRecordOrder completed", `id=${message.id} duration=${Date.now() - startedAt}ms success=${result && result.success !== false}`);
+      logRecordDelete("WORKER_COMPLETED", `id=${message.id} duration=${Date.now() - startedAt}ms success=${result && result.success !== false}`);
       if (process.send) process.send({ type: "save-result", id: message.id, result: result || { success: true } });
       return;
     }

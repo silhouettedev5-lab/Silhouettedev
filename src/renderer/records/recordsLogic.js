@@ -186,10 +186,11 @@ function prepareDeleteRecord(orders, id, user) {
   return {
     ok: true,
     record,
-    nextOrders: (orders || []).filter((order) => String(order?.id) !== normalizedId),
     audit: {
       action: "DELETE_RECORD",
-      details: `Staff '${user?.fullName || "Unknown"}' deleted record ${record?.pid || "N/A"} (${record?.patientName || "Unknown Patient"}).`
+      // Actor and timestamp are stored on the audit row itself. Keep deletion
+      // details to the internal record identifier rather than duplicate PHI.
+      details: `Deleted patient record id=${normalizedId}.`
     },
     confirmationMessage: `This will permanently delete the record for "${record?.patientName || "Unknown Patient"}" (PID: ${record?.pid || "N/A"}). This action cannot be undone. Continue?`
   };
