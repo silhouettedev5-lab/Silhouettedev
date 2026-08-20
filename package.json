@@ -63,6 +63,10 @@
       "output": "release"
     },
     "electronDist": "node_modules/electron/dist",
+    "asarUnpack": [
+      "index.html",
+      "dist/renderer/**/*"
+    ],
     "win": {
       "target": [
         {

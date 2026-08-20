@@ -71,9 +71,13 @@ function createWindow() {
     logPerf("BrowserWindow created");
 
     mainWindow.webContents.on("console-message", (event, level, message, line, sourceId) => {
-      if (performanceDebugEnabled && (/^\[(PERF|BILLING|DRAFT)\]/).test(String(message || ""))) {
-        console.log(message);
+      const text = String(message || "");
+      if (performanceDebugEnabled && ((/^\[(PERF|BILLING|DRAFT)\]/).test(text) || level >= 2)) {
+        console[level >= 2 ? "error" : "log"](`[RENDERER:${level}] ${text}`);
       }
+    });
+    mainWindow.webContents.on("render-process-gone", (event, details) => {
+      if (performanceDebugEnabled) console.error("[RENDERER] process exited:", details);
     });
 
     mainWindow.webContents.on("dom-ready", () => logPerf("index.html DOM ready"));
@@ -81,8 +85,11 @@ function createWindow() {
     mainWindow.webContents.on("did-stop-loading", () => logPerf("WebContents stopped loading"));
     mainWindow.webContents.on("paint", () => logPerf("First paint observed"));
 
+    const rendererHostPath = app.isPackaged
+      ? path.join(process.resourcesPath, "app.asar.unpacked", "index.html")
+      : path.join(__dirname, "index.html");
     logPerf("index.html loadFile started");
-    mainWindow.loadFile("index.html").then(() => {
+    mainWindow.loadFile(rendererHostPath).then(() => {
       logPerf("index.html loadFile resolved");
     }).catch((error) => {
       console.error("[WINDOW] index.html loadFile failed:", error && error.message ? error.message : error);
