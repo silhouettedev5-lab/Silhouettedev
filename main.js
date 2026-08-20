@@ -23,6 +23,12 @@ function logPerf(label, details = "") {
   console.log(`[PERF] ${label}: ${perfElapsed()}ms ${memorySummary()}${suffix}`);
 }
 
+function logBilling(label, details = "") {
+  if (!performanceDebugEnabled) return;
+  const suffix = details ? ` ${details}` : "";
+  console.log(`[BILLING] ${label}: ${perfElapsed()}ms${suffix}`);
+}
+
 logPerf("Main process loaded");
 
 app.disableHardwareAcceleration();
@@ -47,7 +53,7 @@ function createWindow() {
     logPerf("BrowserWindow created");
 
     mainWindow.webContents.on("console-message", (event, level, message, line, sourceId) => {
-      if (performanceDebugEnabled && String(message || "").startsWith("[PERF]")) {
+      if (performanceDebugEnabled && (/^\[(PERF|BILLING)\]/).test(String(message || ""))) {
         console.log(message);
       }
     });
@@ -524,6 +530,27 @@ function createUserAccountInWorker(payload) {
     });
   });
 }
+
+function createBillingInWorker(payload) {
+  return new Promise((resolve, reject) => {
+    const worker = getSaveWorker();
+    const id = ++saveWorkerRequestId;
+    saveWorkerCallbacks.set(id, { resolve, reject });
+    worker.send({
+      type: "create-billing",
+      id,
+      payload: payload || {},
+      paths: {
+        userDataPath: app.getPath("userData"),
+        legacyFilePath: getLegacyFilePath()
+      }
+    }, (error) => {
+      if (!error) return;
+      saveWorkerCallbacks.delete(id);
+      reject(error);
+    });
+  });
+}
 function saveDataInWorker(data, reason) {
   return new Promise((resolve, reject) => {
     const worker = getSaveWorker();
@@ -783,6 +810,18 @@ ipcMain.handle("create-user-account", async (event, payload) => {
   }
 });
 
+ipcMain.handle("create-billing", async (event, payload) => {
+  try {
+    logBilling("IPC_SENT");
+    const result = await createBillingInWorker(payload || {});
+    logBilling("IPC_RESPONSE", `success=${result && result.success !== false}`);
+    return result || { success: false, error: "Billing did not return a result." };
+  } catch (error) {
+    console.error("[BILLING] Create billing worker failed:", error);
+    return { success: false, error: error.message };
+  }
+});
+
 function startupDataSummary(data = {}) {
   const counts = {
     users: Array.isArray(data.users) ? data.users.length : 0,
@@ -802,6 +841,9 @@ function startupDataSummary(data = {}) {
 // Renderer save requests return immediately so navigation, billing steps, and draft actions never wait on disk writes.
 ipcMain.handle("save-data", async (event, data) => {
   try {
+    if (!(data && data.moduleData === true) && getStorage().isUnsafePartialSavePayload(data || {})) {
+      return { success: false, skipped: true, reason: "partial-payload-protection" };
+    }
     console.log('[SAVE] Queued async save operation...');
     queueBackgroundSave(data, 'save');
     return { success: true, queued: true };

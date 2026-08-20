@@ -31,7 +31,16 @@ async function saveBillingData(data, electronAPI) {
   return api.saveData(data);
 }
 
+async function createBilling(payload, electronAPI) {
+  const api = getElectronAPI(electronAPI);
+  if (typeof api.createBilling !== "function") {
+    throw new Error("Targeted billing storage is unavailable.");
+  }
+  return api.createBilling(payload || {});
+}
+
 module.exports = {
   loadBillingData,
-  saveBillingData
+  saveBillingData,
+  createBilling
 };

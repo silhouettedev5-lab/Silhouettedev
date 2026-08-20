@@ -22,6 +22,12 @@ function logWorkerPerf(label, details = "") {
   console.log(`[PERF] Save worker ${label}: ${workerElapsed()}ms ${workerMemorySummary()}${suffix}`);
 }
 
+function logBilling(label, details = "") {
+  if (!performanceDebugEnabled) return;
+  const suffix = details ? ` ${details}` : "";
+  console.log(`[BILLING] ${label}: ${workerElapsed()}ms${suffix}`);
+}
+
 function summarizeData(data = {}) {
   return [
     `users=${Array.isArray(data.users) ? data.users.length : 0}`,
@@ -160,6 +166,12 @@ process.on("message", async (message) => {
       const result = store.createUserAccount(message.payload || {});
       logWorkerPerf("createUserAccount completed", `id=${message.id} duration=${Date.now() - startedAt}ms success=${result && result.success !== false}`);
       if (process.send) process.send({ type: "save-result", id: message.id, result: result || { success: true } });
+      return;
+    }
+    if (message.type === "create-billing") {
+      logBilling("WORKER_RECEIVED", `id=${message.id}`);
+      const result = store.createBilling(message.payload || {});
+      if (process.send) process.send({ type: "save-result", id: message.id, result: result || { success: false, error: "Billing did not return a result." } });
       return;
     }
     if (message.type === "save") {

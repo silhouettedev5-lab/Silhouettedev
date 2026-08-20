@@ -4,7 +4,6 @@ const React = require("react");
 const ReactDOM = require("react-dom");
 const {
   addServiceById,
-  appendOrderAndRemoveDraft,
   buildOrderFromBilling,
   calculateBillingTotals,
   createDefaultBillingData,
@@ -24,11 +23,17 @@ const {
   updateSplitPaymentState
 } = require("./billingLogic");
 const { buildReceiptHTML } = require("./receiptTemplate");
-const { loadBillingData, saveBillingData } = require("./storageClient");
+const { loadBillingData, saveBillingData, createBilling } = require("./storageClient");
 const { AssemblyLoader } = require("../shared/CardComponents");
 
 const h = React.createElement;
 const WORKFLOW_KEY = "silhouette.billing.workflow";
+
+function logBilling(label, details = "") {
+  if (typeof window === "undefined" || window.__SILHOUETTE_DEBUG_PERF !== true) return;
+  const suffix = details ? ` ${details}` : "";
+  console.info(`[BILLING] ${label}: ${Math.round(performance.now())}ms${suffix}`);
+}
 
 function renderPortal(node) {
   if (typeof document !== "undefined" && document.body) return ReactDOM.createPortal(node, document.body);
@@ -356,7 +361,7 @@ function BillingReceiptPreview({ billingData, companyProfile }) {
   );
 }
 
-function PaymentStep({ billingData, companyProfile, onChange, onBack, onSubmit, onCancel }) {
+function PaymentStep({ billingData, companyProfile, onChange, onBack, onSubmit, onCancel, isSubmitting, submitError }) {
   const paymentMethods = [
     { id: "cash", title: "Cash", description: "Pay with cash", icon: "cash" },
     { id: "pos", title: "POS", description: "Card payment", icon: "card" },
@@ -400,10 +405,11 @@ function PaymentStep({ billingData, companyProfile, onChange, onBack, onSubmit, 
       h(BillingReceiptPreview, { billingData, companyProfile }),
       h("div", { className: "billing-actions" },
         h("button", { onClick: onBack, className: "billing-secondary-action" }, h(Icon, { name: "arrowLeft" }), "Back"),
-        h("button", { onClick: onSubmit, className: "billing-primary-action" }, "Complete Billing", h(Icon, { name: "arrowRight" })),
+        h("button", { onClick: onSubmit, className: "billing-primary-action", disabled: isSubmitting }, isSubmitting ? "Saving..." : "Complete Billing", h(Icon, { name: "arrowRight" })),
         h("button", { onClick: onCancel, className: "billing-secondary-action", title: "Cancel billing and reset form" }, h(Icon, { name: "x" }), "Cancel"),
         h("span", { className: "billing-security-note" }, h(Icon, { name: "shield" }), "All information is secure and confidential")
-      )
+      ),
+      submitError ? h("p", { className: "module-error", role: "alert" }, submitError) : null
     )
   );
 }
@@ -546,9 +552,12 @@ function BillingModule({ currentUser, electronAPI, initialData, onComplete, onNa
   const [leavePrompt, setLeavePrompt] = React.useState(null);
   const [draftModalOpen, setDraftModalOpen] = React.useState(false);
   const [draftButtonHidden, setDraftButtonHidden] = React.useState(false);
+  const [isSubmitting, setIsSubmitting] = React.useState(false);
+  const [submitError, setSubmitError] = React.useState("");
   const successTimerRef = React.useRef(null);
   const saveTimerRef = React.useRef(null);
   const workflowTimerRef = React.useRef(null);
+  const submitInFlightRef = React.useRef(false);
 
   React.useEffect(() => {
     if (initialData) return;
@@ -731,20 +740,44 @@ function BillingModule({ currentUser, electronAPI, initialData, onComplete, onNa
   }
 
   async function submitBilling(forceDuplicateOverride = false) {
-    if (!data) return;
+    if (!data || submitInFlightRef.current) return;
     const prepared = prepareBillingSubmission({ billingData, orders: data.orders, prList: data.prList, duplicateOverrideConfirmed: duplicateOverrideConfirmed || forceDuplicateOverride });
     if (!prepared.ok && prepared.stage === "duplicate-warning") {
       setDuplicateWarning(prepared.duplicateWarning);
       return;
     }
-    if (!prepared.ok) throw new Error(prepared.validation.message);
+    if (!prepared.ok) {
+      setSubmitError(prepared.validation.message);
+      return;
+    }
     const order = buildOrderFromBilling({ billingData, inventory: data.inventory, prList: data.prList });
-    const nextData = appendOrderAndRemoveDraft(data, order);
-    setData(nextData);
-    deferSave(nextData, "submission");
-    setReceiptOrder(order);
-    setDuplicateOverrideConfirmed(false);
-    clearWorkflowState();
+    submitInFlightRef.current = true;
+    setIsSubmitting(true);
+    setSubmitError("");
+    logBilling("UI_SUBMIT", `orderId=${order.id}`);
+    try {
+      logBilling("IPC_SENT", `orderId=${order.id}`);
+      const result = await createBilling({ order, currentUser }, electronAPI);
+      logBilling("IPC_RESPONSE", `orderId=${order.id} success=${result && result.success !== false}`);
+      if (!result || result.success === false) {
+        setSubmitError((result && (result.error || result.reason)) || "Unable to save billing. Please retry.");
+        return;
+      }
+      setData((previous) => previous ? {
+        ...previous,
+        orders: [...(previous.orders || []), order],
+        drafts: (previous.drafts || []).filter((draft) => draft.pid !== order.pid)
+      } : previous);
+      setReceiptOrder(order);
+      setDuplicateOverrideConfirmed(false);
+      clearWorkflowState();
+      logBilling("UI_SUCCESS", `orderId=${order.id}`);
+    } catch (error) {
+      setSubmitError(error && error.message ? error.message : "Unable to save billing. Please retry.");
+    } finally {
+      submitInFlightRef.current = false;
+      setIsSubmitting(false);
+    }
   }
 
   if (!data) return h(AssemblyLoader, { className: "react-billing", panels: 6 });
@@ -755,7 +788,7 @@ function BillingModule({ currentUser, electronAPI, initialData, onComplete, onNa
       h(StepIndicator, { step }),
       step === 1 ? h(PatientDetailsStep, { billingData, currentUser, prList: data.prList, onChange: patchBillingData, onOpenAddPR: () => setReferralModal("pr"), onOpenAddHospital: () => setReferralModal("hospital"), onNext: () => { patchBillingData({ staffName: currentUser ? currentUser.fullName : billingData.staffName }); setStep(2); }, onCancel: resetWorkflow }) : null,
       step === 2 ? h(ServiceSelectionStep, { billingData, inventory: data.inventory, vipMode, onChange: patchBillingData, onToggleVip: () => setVipMode((value) => !value), onBack: () => setStep(1), onNext: () => { setStep(3); }, onCancel: resetWorkflow }) : null,
-      step === 3 ? h(PaymentStep, { billingData, companyProfile: data.companyProfile, onChange: (next) => setBillingData(ensureBillingDataShape(next, currentUser)), onBack: () => setStep(2), onSubmit: () => submitBilling(false), onCancel: resetWorkflow }) : null,
+      step === 3 ? h(PaymentStep, { billingData, companyProfile: data.companyProfile, onChange: (next) => setBillingData(ensureBillingDataShape(next, currentUser)), onBack: () => setStep(2), onSubmit: () => submitBilling(false), onCancel: resetWorkflow, isSubmitting, submitError }) : null,
       h(DuplicateWarning, { warning: duplicateWarning, onConfirm: () => { setDuplicateOverrideConfirmed(true); setDuplicateWarning(null); submitBilling(true); }, onCancel: () => setDuplicateWarning(null) }),
       h(ReceiptPreview, { order: receiptOrder, companyProfile: data.companyProfile, inventory: data.inventory, onPrint: printReceiptAndFinish, onCancel: finishCompletedBilling }),
       h(BillingSuccessPopup, { visible: successVisible }),

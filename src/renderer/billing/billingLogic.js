@@ -340,6 +340,7 @@ function buildOrderFromBilling({ billingData, inventory = [], prList = [], id, n
     id: id || generatePatientUUID(),
     patientName: shaped.patientName,
     pid: shaped.pid,
+    contact: shaped.contact,
     discount: shaped.discount,
     services: shaped.selectedServices.map((service) => ({
       name: service.name,

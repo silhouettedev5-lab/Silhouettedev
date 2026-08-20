@@ -11,7 +11,7 @@
     "sync:apply-schema": "node scripts/apply-supabase-schema.js",
     "sync:migrate": "cmd /c \"set ELECTRON_RUN_AS_NODE=1&& electron scripts\\migrate-local-to-supabase.js\"",
     "test:sync": "cmd /c \"set ELECTRON_RUN_AS_NODE=1&& electron --test tests\\sync\\*.test.js\"",
-    "test:billing": "node --test tests/billing/*.test.js",
+    "test:billing": "cmd /c \"set ELECTRON_RUN_AS_NODE=1&& electron --test tests\\billing\\*.test.js\"",
     "test:dashboard": "node --test tests/dashboard/*.test.js",
     "test:records": "node --test tests/records/*.test.js",
     "test:inventory": "node --test tests/inventory/*.test.js",

@@ -7,6 +7,12 @@ function logPerf(message) {
   if (performanceDebugEnabled) console.log(message);
 }
 
+function logBilling(label, details = '') {
+  if (!performanceDebugEnabled) return;
+  const suffix = details ? ` ${details}` : '';
+  console.log(`[BILLING] ${label}${suffix}`);
+}
+
 const LOCAL_SCHEMA_VERSION = 2;
 const DEFAULT_BRANCH_ID = process.env.SILHOUETTE_BRANCH_ID || 'BR001';
 const SYNC_STATUSES = new Set(['pending', 'syncing', 'synced', 'failed']);
@@ -3058,7 +3064,7 @@ function createStorage({ userDataPath, legacyFilePath }) {
     const payload = mergeModuleSavePayload(data || {});
     if (isUnsafePartialSavePayload(payload || {})) {
       console.warn(`[SAVE] Skipped unsafe partial save payload; refusing to overwrite relational tables. keys=${Object.keys(payload || {}).join(',')}`);
-      return { success: true, skipped: true, reason: 'partial-payload-protection' };
+      return { success: false, skipped: true, reason: 'partial-payload-protection' };
     }
     if (hasOwn(payload || {}, 'expenses')) saveExpensesJsonCollection(payload.expenses);
     if (!Database) {
@@ -3164,6 +3170,220 @@ function createStorage({ userDataPath, legacyFilePath }) {
       lastSyncedAt: row.last_synced_at,
       recordHash: row.record_hash
     }, now);
+  }
+
+  function createBilling(payload = {}) {
+    ensureInitialized();
+    if (!Database) return { success: false, error: 'SQLite storage is unavailable.' };
+
+    const order = payload.order || {};
+    const currentUser = payload.currentUser || {};
+    const orderId = String(order.id || '').trim();
+    const services = Array.isArray(order.services) ? order.services : [];
+    if (!orderId) return { success: false, error: 'Billing order id is required.' };
+    if (!String(order.patientName || '').trim() || !String(order.pid || '').trim()) {
+      return { success: false, error: 'Patient name and PID are required.' };
+    }
+    if (!services.length) return { success: false, error: 'At least one billed service is required.' };
+
+    const d = openDb();
+    const now = nowIso();
+    const branchId = getBranchId(order.branchId || currentUser.branchId);
+    const orderDate = toIso(order.date, now);
+    const splitPayments = order.splitPayments && typeof order.splitPayments === 'object' ? order.splitPayments : null;
+    let savedAt = null;
+    let removedDrafts = 0;
+
+    const tx = d.transaction(() => {
+      logBilling('TRANSACTION_BEGIN', `orderId=${orderId}`);
+      if (d.prepare('SELECT 1 FROM orders WHERE id = ?').get(orderId)) {
+        throw new Error('This billing order has already been saved.');
+      }
+
+      const patientContact = textOrNull(order.contact || order.phone);
+      const existingPatient = d.prepare(`
+        SELECT * FROM patients
+        WHERE pid = ? OR (patient_name = ? AND COALESCE(contact, '') = COALESCE(?, ''))
+        ORDER BY last_seen_at DESC
+        LIMIT 1
+      `).get(String(order.pid), String(order.patientName), patientContact);
+      let patientId;
+      let patientRow;
+      if (existingPatient) {
+        patientId = existingPatient.id;
+        patientRow = {
+          ...existingPatient,
+          branch_id: branchId,
+          pid: String(order.pid),
+          patient_name: String(order.patientName),
+          contact: patientContact || existingPatient.contact,
+          last_seen_at: orderDate,
+          sync_status: 'pending',
+          updated_at: now
+        };
+        patientRow.record_hash = hashRecord(patientDomain({
+          pid: patientRow.pid,
+          patientName: patientRow.patient_name,
+          contact: patientRow.contact,
+          firstSeenAt: patientRow.first_seen_at,
+          lastSeenAt: patientRow.last_seen_at
+        }));
+        d.prepare(`
+          UPDATE patients
+          SET branch_id = ?, pid = ?, patient_name = ?, contact = ?, last_seen_at = ?,
+              sync_status = 'pending', updated_at = ?, record_hash = ?
+          WHERE id = ?
+        `).run(patientRow.branch_id, patientRow.pid, patientRow.patient_name, patientRow.contact, patientRow.last_seen_at, patientRow.updated_at, patientRow.record_hash, patientId);
+      } else {
+        patientId = randomUuid();
+        patientRow = {
+          id: patientId,
+          branch_id: branchId,
+          pid: String(order.pid),
+          patient_name: String(order.patientName),
+          contact: patientContact,
+          first_seen_at: orderDate,
+          last_seen_at: orderDate,
+          sync_status: 'pending',
+          created_at: now,
+          updated_at: now,
+          last_synced_at: null
+        };
+        patientRow.record_hash = hashRecord(patientDomain({
+          pid: patientRow.pid,
+          patientName: patientRow.patient_name,
+          contact: patientRow.contact,
+          firstSeenAt: patientRow.first_seen_at,
+          lastSeenAt: patientRow.last_seen_at
+        }));
+        d.prepare(`
+          INSERT INTO patients (
+            id, branch_id, pid, patient_name, contact, first_seen_at, last_seen_at, sync_status,
+            created_at, updated_at, last_synced_at, record_hash
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(patientRow.id, patientRow.branch_id, patientRow.pid, patientRow.patient_name, patientRow.contact, patientRow.first_seen_at, patientRow.last_seen_at, patientRow.sync_status, patientRow.created_at, patientRow.updated_at, patientRow.last_synced_at, patientRow.record_hash);
+      }
+      enqueueSyncJob(d, 'patients', patientId, existingPatient ? 'UPDATE' : 'CREATE', buildPayloadFromRow('patients', patientRow), now);
+
+      const nextRecordOrder = Number(d.prepare('SELECT COALESCE(MAX(record_order), -1) + 1 AS record_order FROM orders').get().record_order || 0);
+      const orderRow = {
+        uuid: randomUuid(),
+        patient_id: patientId,
+        id: orderId,
+        patient_name: String(order.patientName),
+        pid: String(order.pid),
+        discount: hasOwn(order, 'discount') ? normalizeNumber(order.discount) : null,
+        discount_present: hasOwn(order, 'discount') ? 1 : 0,
+        total: normalizeNumber(order.total),
+        status: String(order.status || ''),
+        referred_by: String(order.referredBy || 'Not Specified'),
+        referred_hospital: hasOwn(order, 'referredHospital') ? String(order.referredHospital || '') : null,
+        referred_hospital_present: hasOwn(order, 'referredHospital') ? 1 : 0,
+        date: orderDate,
+        time: String(order.time || ''),
+        staff_name: String(order.staffName || currentUser.fullName || currentUser.username || ''),
+        payment_method: String(order.paymentMethod || ''),
+        payment_status: String(order.paymentStatus || ''),
+        amount_paid: normalizeNumber(order.amountPaid),
+        balance: normalizeNumber(order.balance),
+        split_payments_json: splitPayments ? JSON.stringify(splitPayments) : null,
+        split_payments_present: splitPayments ? 1 : 0,
+        split_cash: splitPayments ? normalizeNumber(splitPayments.cash) : null,
+        split_pos: splitPayments ? normalizeNumber(splitPayments.pos) : null,
+        split_transfer: splitPayments ? normalizeNumber(splitPayments.transfer) : null,
+        record_order: nextRecordOrder,
+        branch_id: branchId,
+        sync_status: 'pending',
+        created_at: now,
+        updated_at: now,
+        last_synced_at: null
+      };
+      orderRow.record_hash = orderHashFromRow(orderRow);
+      const inserted = d.prepare(`
+        INSERT INTO orders (
+          uuid, patient_id, id, patient_name, pid, discount, discount_present, total, status, referred_by,
+          referred_hospital, referred_hospital_present, date, time, staff_name, payment_method, payment_status,
+          amount_paid, balance, split_payments_json, split_payments_present, split_cash, split_pos, split_transfer,
+          record_order, branch_id, sync_status, created_at, updated_at, last_synced_at, record_hash
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        orderRow.uuid, orderRow.patient_id, orderRow.id, orderRow.patient_name, orderRow.pid, orderRow.discount,
+        orderRow.discount_present, orderRow.total, orderRow.status, orderRow.referred_by, orderRow.referred_hospital,
+        orderRow.referred_hospital_present, orderRow.date, orderRow.time, orderRow.staff_name, orderRow.payment_method,
+        orderRow.payment_status, orderRow.amount_paid, orderRow.balance, orderRow.split_payments_json,
+        orderRow.split_payments_present, orderRow.split_cash, orderRow.split_pos, orderRow.split_transfer,
+        orderRow.record_order, orderRow.branch_id, orderRow.sync_status, orderRow.created_at, orderRow.updated_at,
+        orderRow.last_synced_at, orderRow.record_hash
+      );
+      orderRow.order_pk = inserted.lastInsertRowid;
+      logBilling('ORDER_WRITTEN', `orderId=${orderId}`);
+      enqueueSyncJob(d, 'orders', orderRow.uuid, 'CREATE', buildPayloadFromRow('orders', orderRow), now);
+
+      const insertService = d.prepare(`
+        INSERT INTO order_services (
+          order_pk, order_id, order_uuid, uuid, line_index, name, category, price, branch_id, sync_status,
+          created_at, updated_at, last_synced_at, record_hash
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      services.forEach((service, lineIndex) => {
+        const serviceRow = {
+          order_pk: orderRow.order_pk,
+          order_id: orderId,
+          order_uuid: orderRow.uuid,
+          uuid: randomUuid(),
+          line_index: lineIndex,
+          name: String(service.name || ''),
+          category: String(service.category || ''),
+          price: normalizeNumber(service.price),
+          branch_id: branchId,
+          sync_status: 'pending',
+          created_at: now,
+          updated_at: now,
+          last_synced_at: null
+        };
+        serviceRow.record_hash = hashRecord(serviceDomain(serviceRow, orderId, lineIndex));
+        insertService.run(serviceRow.order_pk, serviceRow.order_id, serviceRow.order_uuid, serviceRow.uuid, serviceRow.line_index, serviceRow.name, serviceRow.category, serviceRow.price, serviceRow.branch_id, serviceRow.sync_status, serviceRow.created_at, serviceRow.updated_at, serviceRow.last_synced_at, serviceRow.record_hash);
+        enqueueSyncJob(d, 'order_services', serviceRow.uuid, 'CREATE', buildPayloadFromRow('order_services', serviceRow), now);
+      });
+      logBilling('SERVICES_WRITTEN', `count=${services.length}`);
+
+      // Payments and receipts are represented by the committed order row in the current schema.
+      enqueueOrderDerivedJobs(d, orderRow, {
+        entityId: orderRow.uuid,
+        branchId: orderRow.branch_id,
+        action: 'CREATE',
+        createdAt: orderRow.created_at,
+        updatedAt: orderRow.updated_at,
+        lastSyncedAt: orderRow.last_synced_at,
+        recordHash: orderRow.record_hash
+      }, now);
+      logBilling('PAYMENT_WRITTEN', 'order-payment-fields');
+
+      const draftRows = d.prepare('SELECT * FROM drafts WHERE pid = ?').all(orderRow.pid);
+      draftRows.forEach((draft) => enqueueDelete(d, 'drafts', {
+        entityId: draft.uuid,
+        branchId: draft.branch_id,
+        recordHash: draft.record_hash
+      }, now));
+      if (draftRows.length) d.prepare('DELETE FROM drafts WHERE pid = ?').run(orderRow.pid);
+      removedDrafts = draftRows.length;
+
+      appendAuditRow(d, {
+        action: 'CREATE_BILLING',
+        details: `Created billing order ${orderId} for ${orderRow.patient_name}`
+      }, currentUser, now);
+      logBilling('AUDIT_WRITTEN', `orderId=${orderId}`);
+      logBilling('SYNC_EVENT_QUEUED', `orderId=${orderId}`);
+      savedAt = now;
+    });
+
+    try {
+      tx();
+      logBilling('COMMIT', `orderId=${orderId}`);
+      return { success: true, orderId, savedAt, removedDrafts };
+    } catch (error) {
+      return { success: false, error: error.message };
+    }
   }
 
   function updateRecordOrder(payload = {}) {
@@ -3699,6 +3919,8 @@ function createStorage({ userDataPath, legacyFilePath }) {
     updateRecordOrder,
     deleteRecordOrder,
     createUserAccount,
+    createBilling,
+    isUnsafePartialSavePayload,
     loadAnalysisData,
     loadAnalysisDataAsync,
     saveData,

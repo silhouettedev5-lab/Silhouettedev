@@ -58,3 +58,31 @@
 - **Root timer:** the confirmed one-second root updates were the post-login `successSeconds` interval in `App`. The timer now belongs to `SuccessView`; `App` does not own its countdown state. A five-minute authenticated idle observation remained at five total `App` renders and three `AppShell` renders (zero renders/minute during the interval).
 - **Render cost:** the prior 392 ms / 320 ms profiler update occurred with the root countdown path active. It is removed, and header patient typing now owns state in `HeaderPatientSearch`, so its input does not rerender `App` or `AppShell`. A workload-equivalent replacement profiler duration is not available on the approved audit date because its dashboard detail set is empty; no synthetic comparison is recorded.
 - **Corrective UX recheck:** fresh-profile patient suggestions appeared in 250 ms, calculator suggestions in 229 ms, and Records shell in 29 ms. Patient SQL measured 7 ms warm and direct renderer IPC 14–15 ms. The real Close control again shut down the audited window. No data work occurred during the five-minute idle interval; buffered startup long tasks are retained in raw observer evidence and are not attributed to idle scrolling.
+
+## Phase 5A checkpoint — generic save caller map (before Billing migration)
+
+`save-data` returns queued success before the worker has committed. `storage.saveData()` then merges module payloads with `loadData()` and `writeRelationalData()` clears/rebuilds relational collections. The table records current React call sites; only the former Billing submit is migrated in 5B.
+
+| File / function | Workflow and payload | Tables potentially touched / unrelated collections | Waits for SQLite commit? | Skipped persistence can look successful? |
+| --- | --- | --- | --- | --- |
+| `App.jsx` `handleSignup()` fallback | Full `prepared.data` account-creation model | Generic relational rewrite; all loaded collections | No — queued IPC | Yes for worker failure; unsafe raw payload now returns explicit failure |
+| `billing/ReactBillingModule.jsx` `submitBilling()` (old) | `nextData`: users, PR, inventory, drafts, orders, profile | Generic rewrite of all relational collections | No | Yes |
+| `billing/ReactBillingModule.jsx` `deferSave()` | Draft, quick-PR, and quick-hospital module snapshots | Generic merged rewrite, including unrelated orders/inventory/audit | No | Yes |
+| `drafts/ReactDraftsModule.jsx` `deleteDraft()` | Draft module snapshot | Generic merged rewrite | No | Yes |
+| `records/ReactRecordsModule.jsx` `persist()` fallback | Records module snapshot | Generic merged rewrite | No | Yes |
+| `inventory/ReactInventoryModule.jsx` `persist()` | Inventory/orders/audit module snapshot | Generic merged rewrite | No | Yes |
+| `expenses/ReactExpensesModule.jsx` `persist()` | Expenses/orders/audit module snapshot | Generic merged rewrite | No | Yes |
+| `pr-management/ReactPRManagementModule.jsx` `persist()` | PR/orders/audit module snapshot | Generic merged rewrite | No | Yes |
+| `settings/ReactSettingsModule.jsx` `persist()` | Users/profile/audit module snapshot | Generic merged rewrite | No | Yes |
+| `clinical-services/ReactClinicalServicesModule.jsx` `persist()` and submit/delete callers | Clinical-services module payload | Special legacy path clears/rebuilds clinical tables | No | Yes |
+
+`storage.saveData()` now returns `{ success: false, skipped: true, reason: 'partial-payload-protection' }` when it refuses an unsafe payload; `main.js` returns the same explicit result for raw non-module unsafe IPC payloads. Existing module payloads remain deferred to 5C–5F because they are merged before the legacy protection check.
+
+## Phase 5B checkpoint — targeted Billing
+
+- **Old flow:** `submitBilling()` built `nextData`, appended the order in React, scheduled generic `saveData()`, and opened the receipt before SQLite had committed. The generic writer could clear/rewrite unrelated relational data.
+- **New flow:** `submitBilling()` → `createBilling({ order, currentUser })` → narrow preload IPC → save worker → one SQLite transaction. It upserts the affected patient, inserts one order and selected service rows, records the existing order-based payment fields plus compact future-sync events, removes only matching PID draft rows when present, writes one `CREATE_BILLING` audit event, commits, and returns `{ success, orderId, savedAt, removedDrafts }`. React updates only its local Billing route state and opens the receipt after success.
+- **Duplicate/failure behavior:** the final action is disabled and guarded while in flight. SQLite also rejects an already-saved order ID. Failed responses keep the form and do not open a receipt.
+- **Measured disposable IPC run:** fresh approved profile `phase5-billing-001`, with `SILHOUETTE_SYNC_DISABLED=1` and the network guard enabled. The narrow command was **525 bytes**. Renderer IPC round trip was **413 ms**; worker transaction stages were begin → order **46 ms** → services **5 ms** → order-based payment/receipt events **4 ms** → audit **10 ms** → commit **335 ms**, about **400 ms** transaction total. The old full-state payload was not replayed because it risks a destructive relational rewrite; its documented shape was users, PR, inventory, drafts, complete orders, and profile.
+- **Verification:** targeted storage test passed on a temporary Electron-runtime database: valid commit, duplicate rejection, forced `order_services` transaction failure with no order/audit left behind, unchanged unrelated users/PR/inventory, and explicit unsafe-partial failure. The live disposable IPC duplicate call returned failure in **8 ms**. No schema change, no `loadData()` after commit, no sync-queue scan, and no Supabase/network request occurred. The preserved queue was not deleted or processed.
+- **Phase 5B result:** **PASS**. Checkpoint reached; Drafts, Payments, Record Delete, Inventory, PR, Expenses, and Settings remain intentionally unmodified for 5C–5F approval.
