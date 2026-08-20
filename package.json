@@ -38,7 +38,17 @@
       "storage.js",
       "src/main/sync/**/*",
       "dist/renderer/**/*",
-      "assets/**/*"
+      "assets/**/*",
+      "!audit{,/**/*}",
+      "!seed{,/**/*}",
+      "!user-data{,/**/*}",
+      "!profiles{,/**/*}",
+      "!staging{,/**/*}",
+      "!company-data{,/**/*}",
+      "!**/company-data{,/**/*}",
+      "!**/*.db",
+      "!**/*.db-wal",
+      "!**/*.db-shm"
     ],
     "win": {
       "target": [

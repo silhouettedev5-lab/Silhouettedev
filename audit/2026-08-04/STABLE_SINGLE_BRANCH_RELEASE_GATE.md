@@ -24,7 +24,7 @@
 | Window controls / shutdown/reopen | MANUAL PASS | Prior controlled close/minimize/maximize verification passed; user reports normal operation. | Packaged repetition remains blocked. |
 | Persistence/restart | PASS | Targeted persistence regressions verify committed data after reopen/load paths. | No full reload required after mutation. |
 | Database integrity | BLOCKED | Read-only `integrity_check`/`foreign_key_check` on the disposable audit profile exceeded the bounded 60-second command window; no result is claimed. | Must complete on a quiet disposable clone. |
-| Packaged installer build | BLOCKED | Two local `npm run dist` attempts exceeded the bounded execution window; no `release` artifact was created. Builder processes were stopped cleanly. | This is a certification blocker, not an inferred source defect. |
+| Packaged installer build | FAIL | Controlled direct builder run (`electron-builder --win dir --publish never`) completed the Electron 38.7.2 `better-sqlite3` rebuild, then stalled in the packager copy map (`taskCount=75`) for more than four minutes before `resources/app.asar` was created. No fresh executable or installer resulted. | `dist` is the configured output directory; its old installer is dated before this release and is not certification evidence. |
 | Packaged executable workflows | BLOCKED | No installer/unpacked runtime existed to launch and test. | Cannot certify development runtime as packaged runtime. |
 
 ## Test summary
@@ -35,11 +35,11 @@
 
 ## Release-blocking findings
 
-1. **Packaged runtime is unverified:** the installer build produced no artifact, so packaged launch, login, workflow, close/reopen, and production-only behavior cannot be certified.
+1. **Packaged runtime is unverified:** the direct non-publishing builder stalls after its native dependency rebuild in electron-builder's packaging copy phase, before `resources/app.asar`; no fresh executable or installer exists for certification.
 2. **Required release-only measurements are incomplete:** five cold starts, a new 30-minute idle soak, target-monitor checks, and a completed disposable-database integrity check have no final Phase 6 result.
 
 ## Smallest next corrective phase
 
-Run a release-certification environment phase only: complete the local package build, use its packaged executable against a fresh disposable profile, then capture the missing cold-start, idle, monitor, shutdown/reopen, and database-integrity evidence. No architecture or business-logic rewrite is indicated by the current evidence.
+Resolve the electron-builder packaging-copy stall in a release-build environment, then use its packaged executable against a fresh disposable profile to capture the remaining release measurements. The Phase 6B safety change explicitly excludes audit/profile/database artifacts from packaging; no application architecture or business logic rewrite is indicated.
 
 SINGLE-BRANCH RELEASE GATE — FAIL

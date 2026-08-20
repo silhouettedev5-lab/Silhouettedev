@@ -139,3 +139,9 @@
 - **Source verification:** baseline `1f7bac4`; production React renderer build and all focused Phase 5 regression suites passed. Final current-React generic persistence search remained zero. Sync is explicit opt-in and no Supabase/queue processing was introduced.
 - **Release gate status:** **FAIL / certification incomplete.** The local installer build did not produce an artifact within two bounded attempts, so packaged launch and workflow verification could not occur. Five cold starts, a new 30-minute soak, target-monitor checks, and a completed disposable database integrity check are also incomplete. No source defect was inferred and no code was changed.
 - **Required next action:** finish release-only packaging and the missing disposable-profile measurements; do not begin cloud or multi-branch work until `STABLE_SINGLE_BRANCH_RELEASE_GATE.md` can be upgraded to PASS.
+
+## Phase 6B - release-certification completion attempt
+
+- **Packaging safety:** the Electron builder file allowlist now explicitly excludes `audit`, seed/profile/company-data paths and SQLite database/WAL/SHM artifacts. No company or audit data can be included through the project root.
+- **Packaging root cause:** a single non-publishing direct Electron Builder session completed `@electron/rebuild` for `better-sqlite3`, then stalled in its packaging copy map (`taskCount=75`) for more than four minutes before creating `resources/app.asar`. It produced no fresh executable or installer. This is now a reproducible release-build blocker; no further package jobs were started.
+- **Phase 6B status:** **FAIL.** Per the release procedure, packaged-runtime, cold-start, idle-soak, target-monitor, and post-close integrity checks were not run after the package build failed. No cloud work, schema change, business-logic change, or destructive company-data action occurred.
