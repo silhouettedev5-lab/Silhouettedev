@@ -19,6 +19,12 @@ function logDraft(label, details = '') {
   console.log(`[DRAFT] ${label}${suffix}`);
 }
 
+function logPayment(label, details = '') {
+  if (!performanceDebugEnabled) return;
+  const suffix = details ? ` ${details}` : '';
+  console.log(`[PAYMENT] ${label}${suffix}`);
+}
+
 const LOCAL_SCHEMA_VERSION = 2;
 const DEFAULT_BRANCH_ID = process.env.SILHOUETTE_BRANCH_ID || 'BR001';
 const SYNC_STATUSES = new Set(['pending', 'syncing', 'synced', 'failed']);
@@ -3603,6 +3609,111 @@ function createStorage({ userDataPath, legacyFilePath }) {
     }
   }
 
+  function mapPaymentRow(row) {
+    return {
+      id: row.id,
+      status: row.status,
+      paymentMethod: row.payment_method,
+      paymentStatus: row.payment_status,
+      amountPaid: row.amount_paid,
+      balance: row.balance,
+      splitPayments: row.split_payments_present ? parseJsonValue(row.split_payments_json, { cash: 0, pos: 0, transfer: 0 }) : null
+    };
+  }
+
+  function updatePayment(payload = {}) {
+    ensureInitialized();
+    if (!Database) return { success: false, error: 'SQLite storage is unavailable.' };
+    const id = String(payload.id || '');
+    if (!id) return { success: false, error: 'Record id is required.' };
+    const payment = payload.payment || {};
+    const audit = payload.audit || {};
+    const currentUser = payload.currentUser || {};
+    const d = openDb();
+    const now = nowIso();
+    const transactionStartedAt = Date.now();
+    let savedPayment = null;
+    let auditRow = null;
+    let unchanged = false;
+    const tx = d.transaction(() => {
+      logPayment('TRANSACTION_BEGIN', `id=${id}`);
+      const existing = d.prepare('SELECT * FROM orders WHERE id = ?').get(id);
+      if (!existing) throw new Error('Record not found.');
+
+      const paymentMethod = payment.paymentMethod || existing.payment_method;
+      const status = payment.status || existing.status;
+      const paymentStatus = payment.paymentStatus || existing.payment_status;
+      const amountPaid = Object.prototype.hasOwnProperty.call(payment, 'amountPaid')
+        ? normalizeNumber(payment.amountPaid)
+        : normalizeNumber(existing.amount_paid);
+      const balance = Object.prototype.hasOwnProperty.call(payment, 'balance')
+        ? normalizeNumber(payment.balance)
+        : normalizeNumber(existing.balance);
+      const splitPayments = paymentMethod === 'split'
+        ? (payment.splitPayments || { cash: 0, pos: 0, transfer: 0 })
+        : null;
+      const existingSplitPayments = existing.split_payments_present
+        ? parseJsonValue(existing.split_payments_json, { cash: 0, pos: 0, transfer: 0 })
+        : null;
+      const splitPaymentJson = splitPayments ? JSON.stringify(splitPayments) : null;
+      const existingSplitPaymentJson = existingSplitPayments ? JSON.stringify(existingSplitPayments) : null;
+
+      // The payment command is absolute rather than additive. A repeated IPC
+      // request therefore cannot charge the same amount twice, and an identical
+      // retry avoids extra audit and future-sync work.
+      if (
+        status === existing.status &&
+        paymentMethod === existing.payment_method &&
+        paymentStatus === existing.payment_status &&
+        amountPaid === normalizeNumber(existing.amount_paid) &&
+        balance === normalizeNumber(existing.balance) &&
+        splitPaymentJson === existingSplitPaymentJson
+      ) {
+        unchanged = true;
+        savedPayment = mapPaymentRow(existing);
+        return;
+      }
+
+      d.prepare(`
+        UPDATE orders
+        SET status = ?, payment_method = ?, payment_status = ?, amount_paid = ?, balance = ?,
+            split_payments_json = ?, split_payments_present = ?, split_cash = ?, split_pos = ?, split_transfer = ?,
+            sync_status = 'pending', updated_at = ?
+        WHERE id = ?
+      `).run(
+        status,
+        paymentMethod,
+        paymentStatus,
+        amountPaid,
+        balance,
+        splitPaymentJson,
+        splitPayments ? 1 : 0,
+        splitPayments ? normalizeNumber(splitPayments.cash) : null,
+        splitPayments ? normalizeNumber(splitPayments.pos) : null,
+        splitPayments ? normalizeNumber(splitPayments.transfer) : null,
+        now,
+        id
+      );
+      logPayment('ORDER_WRITTEN', `id=${id}`);
+      const row = d.prepare('SELECT * FROM orders WHERE id = ?').get(id);
+      row.record_hash = orderHashFromRow(row);
+      d.prepare('UPDATE orders SET record_hash = ? WHERE order_pk = ?').run(row.record_hash, row.order_pk);
+      enqueueUpdatedOrder(d, row, now);
+      logPayment('SYNC_EVENT_QUEUED', `id=${id}`);
+      auditRow = appendAuditRow(d, audit, currentUser, now);
+      logPayment('AUDIT_WRITTEN', `id=${id}`);
+      savedPayment = mapPaymentRow(row);
+    });
+    try {
+      tx();
+      logPayment('COMMIT', `id=${id} duration=${Date.now() - transactionStartedAt}ms unchanged=${unchanged}`);
+      return { success: true, unchanged, payment: savedPayment, audit: auditRow };
+    } catch (error) {
+      logPayment('ROLLBACK', `id=${id} error=${error.message}`);
+      return { success: false, error: error.message };
+    }
+  }
+
   function deleteRecordOrder(payload = {}) {
     ensureInitialized();
     if (!Database) return { success: false, error: 'SQLite storage is unavailable.' };
@@ -4081,6 +4192,7 @@ function createStorage({ userDataPath, legacyFilePath }) {
     searchInventoryAsync,
     loadRecordsPage,
     loadRecordsPageAsync,
+    updatePayment,
     updateRecordOrder,
     deleteRecordOrder,
     createUserAccount,

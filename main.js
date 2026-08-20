@@ -29,6 +29,12 @@ function logBilling(label, details = "") {
   console.log(`[BILLING] ${label}: ${perfElapsed()}ms${suffix}`);
 }
 
+function logPayment(label, details = "") {
+  if (!performanceDebugEnabled) return;
+  const suffix = details ? ` ${details}` : "";
+  console.log(`[PAYMENT] ${label}: ${perfElapsed()}ms${suffix}`);
+}
+
 function logDraft(label, details = "") {
   if (!performanceDebugEnabled) return;
   const suffix = details ? ` ${details}` : "";
@@ -472,6 +478,27 @@ function updateRecordOrderInWorker(payload) {
   });
 }
 
+function updatePaymentInWorker(payload) {
+  return new Promise((resolve, reject) => {
+    const worker = getSaveWorker();
+    const id = ++saveWorkerRequestId;
+    saveWorkerCallbacks.set(id, { resolve, reject });
+    worker.send({
+      type: "update-payment",
+      id,
+      payload: payload || {},
+      paths: {
+        userDataPath: app.getPath("userData"),
+        legacyFilePath: getLegacyFilePath()
+      }
+    }, (error) => {
+      if (!error) return;
+      saveWorkerCallbacks.delete(id);
+      reject(error);
+    });
+  });
+}
+
 function deleteRecordOrderInWorker(payload) {
   return new Promise((resolve, reject) => {
     const worker = getSaveWorker();
@@ -795,6 +822,21 @@ ipcMain.handle("update-record-order", async (event, payload) => {
     return result || { success: true };
   } catch (error) {
     console.error("[SAVE] Update record worker failed:", error);
+    return { success: false, error: error.message };
+  }
+});
+
+ipcMain.handle("update-payment", async (event, payload) => {
+  try {
+    const payloadBytes = Buffer.byteLength(JSON.stringify(payload || {}));
+    logPayment("IPC_SENT", `bytes=${payloadBytes}`);
+    const result = await updatePaymentInWorker(payload || {});
+    logPayment("IPC_RESPONSE", `success=${result && result.success !== false}`);
+    if (result && result.success === false) return result;
+    requestCloudSync(0);
+    return result || { success: false, error: "Payment update did not return a result." };
+  } catch (error) {
+    console.error("[PAYMENT] Update payment worker failed:", error);
     return { success: false, error: error.message };
   }
 });

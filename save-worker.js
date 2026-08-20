@@ -34,6 +34,12 @@ function logDraft(label, details = "") {
   console.log(`[DRAFT] ${label}: ${workerElapsed()}ms${suffix}`);
 }
 
+function logPayment(label, details = "") {
+  if (!performanceDebugEnabled) return;
+  const suffix = details ? ` ${details}` : "";
+  console.log(`[PAYMENT] ${label}: ${workerElapsed()}ms${suffix}`);
+}
+
 function summarizeData(data = {}) {
   return [
     `users=${Array.isArray(data.users) ? data.users.length : 0}`,
@@ -148,6 +154,14 @@ process.on("message", async (message) => {
       const result = store.updateRecordOrder(message.payload || {});
       logWorkerPerf("updateRecordOrder completed", `id=${message.id} duration=${Date.now() - startedAt}ms success=${result && result.success !== false}`);
       if (process.send) process.send({ type: "save-result", id: message.id, result: result || { success: true } });
+      return;
+    }
+    if (message.type === "update-payment") {
+      const startedAt = Date.now();
+      logPayment("WORKER_RECEIVED", `id=${message.id}`);
+      const result = store.updatePayment(message.payload || {});
+      logPayment("WORKER_COMPLETED", `id=${message.id} duration=${Date.now() - startedAt}ms success=${result && result.success !== false}`);
+      if (process.send) process.send({ type: "save-result", id: message.id, result: result || { success: false, error: "Payment update did not return a result." } });
       return;
     }
     if (message.type === "delete-record-order") {

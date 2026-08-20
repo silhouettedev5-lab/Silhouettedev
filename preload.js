@@ -10,6 +10,7 @@ contextBridge.exposeInMainWorld("electronAPI", {
   loadRecordsPage: (options) => ipcRenderer.invoke("load-records-page", options || {}),
   searchPatients: (query, options) => ipcRenderer.invoke("search-patients", query || "", options || {}),
   searchInventory: (query, options) => ipcRenderer.invoke("search-inventory", query || "", options || {}),
+  updatePayment: (payload) => ipcRenderer.invoke("update-payment", payload || {}),
   updateRecordOrder: (payload) => ipcRenderer.invoke("update-record-order", payload || {}),
   deleteRecordOrder: (payload) => ipcRenderer.invoke("delete-record-order", payload || {}),
   loadAnalysisData: () => ipcRenderer.invoke("load-analysis-data"),

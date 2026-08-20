@@ -56,6 +56,14 @@ async function updateRecordOrder(order, audit, currentUser, electronAPI) {
   return { success: false, fallbackRequired: true };
 }
 
+async function updatePayment(id, payment, audit, currentUser, electronAPI) {
+  const api = getElectronAPI(electronAPI);
+  if (typeof api.updatePayment === "function") {
+    return api.updatePayment({ id, payment, audit, currentUser });
+  }
+  return { success: false, error: "Targeted payment persistence is unavailable." };
+}
+
 async function deleteRecordOrder(id, audit, currentUser, electronAPI) {
   const api = getElectronAPI(electronAPI);
   if (typeof api.deleteRecordOrder === "function") {
@@ -67,6 +75,7 @@ async function deleteRecordOrder(id, audit, currentUser, electronAPI) {
 module.exports = {
   loadRecordsData,
   saveRecordsData,
+  updatePayment,
   updateRecordOrder,
   deleteRecordOrder
 };

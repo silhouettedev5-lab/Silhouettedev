@@ -18,7 +18,7 @@ const {
   replaceOrder,
   toDateString
 } = require("./recordsLogic");
-const { loadRecordsData, saveRecordsData, updateRecordOrder, deleteRecordOrder } = require("./storageClient");
+const { loadRecordsData, saveRecordsData, updatePayment, updateRecordOrder, deleteRecordOrder } = require("./storageClient");
 const { AssemblyLoader } = require("../shared/CardComponents");
 const { buildReceiptHTML } = require("../billing/receiptTemplate");
 
@@ -167,7 +167,7 @@ function RecordsFilters({ filters, recordsViewDate, onFiltersChange, onDateChang
   );
 }
 
-function RecordDetailModal({ order, companyProfile, inventory, currentUser, onClose, onDelete, onPrintReceipt, onPaymentMethodChange, onSplitChange, onMarkPaid }) {
+function RecordDetailModal({ order, companyProfile, inventory, currentUser, onClose, onDelete, onPrintReceipt, onPaymentMethodChange, onSplitChange, onMarkPaid, paymentSaving }) {
   if (!order) return null;
   const view = buildRecordView(order);
   return renderPortal(h("div", { className: "modal-overlay react-fullscreen-modal records-detail-overlay", onClick: onClose },
@@ -206,7 +206,8 @@ function RecordDetailModal({ order, companyProfile, inventory, currentUser, onCl
         h("div", null, h("span", null, "Discount:"), h("strong", null, formatCurrency(view.discount))),
         h("div", null, h("span", null, "Payment Method:"), h("select", {
           value: view.paymentMethod,
-          onChange: (event) => onPaymentMethodChange(order.id, event.target.value)
+          onChange: (event) => onPaymentMethodChange(order.id, event.target.value),
+          disabled: paymentSaving
         },
           h("option", { value: "cash" }, "Cash"),
           h("option", { value: "pos" }, "POS"),
@@ -224,7 +225,8 @@ function RecordDetailModal({ order, companyProfile, inventory, currentUser, onCl
         ) : null,
         h("div", null, h("span", null, "Amount Paid:"), h("strong", null, formatCurrency(view.amountPaid))),
         h("div", null, h("span", null, "Balance:"), h("strong", null, formatCurrency(view.balance))),
-        view.hasOutstandingPayment ? h("button", { type: "button", className: "react-primary-button", onClick: () => onMarkPaid(order.id) }, "Mark as Fully Paid & Print Receipt") : null
+        paymentSaving ? h("p", { className: "records-payment-saving", role: "status" }, "Saving payment…") : null,
+        view.hasOutstandingPayment ? h("button", { type: "button", className: "react-primary-button", onClick: () => onMarkPaid(order.id), disabled: paymentSaving }, paymentSaving ? "Saving…" : "Mark as Fully Paid & Print Receipt") : null
       )
     )
   ));
@@ -308,6 +310,9 @@ function ReactRecordsModule({ currentUser, electronAPI, initialData, appDate = n
   const [exportPreview, setExportPreview] = React.useState(null);
   const [deletePrepared, setDeletePrepared] = React.useState(null);
   const [successMessage, setSuccessMessage] = React.useState("");
+  const [paymentSavingIds, setPaymentSavingIds] = React.useState(() => new Set());
+  const paymentMutationChainsRef = React.useRef(new Map());
+  const paymentWorkingOrdersRef = React.useRef(new Map());
   const [page, setPage] = React.useState(0);
   const hasLoadedRef = React.useRef(Boolean(initialData));
   const loadRequestRef = React.useRef(0);
@@ -404,6 +409,81 @@ function ReactRecordsModule({ currentUser, electronAPI, initialData, appDate = n
       auditLog: appendAuditLog(data?.auditLog, result.audit, currentUser)
     };
     await persist(nextData);
+  }
+
+  function setPaymentSaving(id, saving) {
+    const key = String(id);
+    setPaymentSavingIds((current) => {
+      const next = new Set(current);
+      if (saving) next.add(key);
+      else next.delete(key);
+      return next;
+    });
+  }
+
+  function paymentPayload(order) {
+    return {
+      status: order.status,
+      paymentMethod: order.paymentMethod,
+      paymentStatus: order.paymentStatus,
+      amountPaid: order.amountPaid,
+      balance: order.balance,
+      splitPayments: order.paymentMethod === "split" ? order.splitPayments : null
+    };
+  }
+
+  async function applyPaymentUpdate(result) {
+    if (!result.ok || !result.order) return { success: false };
+    const id = String(result.order.id);
+    const previous = paymentMutationChainsRef.current.get(id) || Promise.resolve();
+    const nextOrder = result.order;
+
+    // Keep the input responsive while serializing commits for this one order. The
+    // SQLite command writes absolute payment values, so a repeated click cannot
+    // apply a payment amount twice.
+    paymentWorkingOrdersRef.current.set(id, nextOrder);
+    setData((current) => ({
+      ...(current || {}),
+      orders: replaceOrder(Array.isArray(current?.orders) ? current.orders : [], nextOrder)
+    }));
+    setPaymentSaving(id, true);
+
+    const operation = previous.catch(() => undefined).then(async () => {
+      const saved = await updatePayment(id, paymentPayload(nextOrder), result.audit, currentUser, electronAPI);
+      if (!saved || saved.success === false) {
+        throw new Error(saved && saved.error ? saved.error : "Unable to save payment update.");
+      }
+      const committed = { ...nextOrder, ...(saved.payment || {}) };
+      // A later keystroke may already be queued. Do not replace that newer
+      // local payment draft with this earlier committed snapshot.
+      if (paymentWorkingOrdersRef.current.get(id) === nextOrder) {
+        setData((current) => ({
+          ...(current || {}),
+          orders: replaceOrder(Array.isArray(current?.orders) ? current.orders : [], committed)
+        }));
+      }
+      return committed;
+    });
+    paymentMutationChainsRef.current.set(id, operation);
+
+    try {
+      const committed = await operation;
+      if (paymentMutationChainsRef.current.get(id) === operation) {
+        paymentMutationChainsRef.current.delete(id);
+        paymentWorkingOrdersRef.current.delete(id);
+        setPaymentSaving(id, false);
+        setSuccessMessage("Payment updated successfully.");
+      }
+      return { success: true, order: committed };
+    } catch (error) {
+      if (paymentMutationChainsRef.current.get(id) === operation) {
+        paymentMutationChainsRef.current.delete(id);
+        paymentWorkingOrdersRef.current.delete(id);
+        setPaymentSaving(id, false);
+        setError(error.message || "Unable to save payment update.");
+      }
+      return { success: false, error: error.message };
+    }
   }
 
   function handleDelete(id) {
@@ -561,23 +641,24 @@ function ReactRecordsModule({ currentUser, electronAPI, initialData, appDate = n
       companyProfile: safeData.companyProfile,
       inventory: Array.isArray(safeData.inventory) ? safeData.inventory : [],
       currentUser: user,
+      paymentSaving: paymentSavingIds.has(String(selectedOrder?.id || "")),
       onClose: () => setSelectedId(null),
       onDelete: handleDelete,
       onPrintReceipt: setReceiptOrder,
       onPaymentMethodChange: async (id, method) => {
-        const order = orders.find((item) => String(item?.id) === String(id));
-        await applyOrderUpdate(preparePaymentMethodUpdate(order, method));
+        const order = paymentWorkingOrdersRef.current.get(String(id)) || orders.find((item) => String(item?.id) === String(id));
+        await applyPaymentUpdate(preparePaymentMethodUpdate(order, method));
       },
       onSplitChange: async (id, method, value) => {
-        const order = orders.find((item) => String(item?.id) === String(id));
-        await applyOrderUpdate(prepareSplitPaymentUpdate(order, method, value));
+        const order = paymentWorkingOrdersRef.current.get(String(id)) || orders.find((item) => String(item?.id) === String(id));
+        await applyPaymentUpdate(prepareSplitPaymentUpdate(order, method, value));
       },
       onMarkPaid: async (id) => {
-        const order = orders.find((item) => String(item?.id) === String(id));
+        const order = paymentWorkingOrdersRef.current.get(String(id)) || orders.find((item) => String(item?.id) === String(id));
         const result = prepareMarkFullyPaid(order);
         if (result.ok) {
-          await applyOrderUpdate(result);
-          setReceiptOrder(result.order);
+          const saved = await applyPaymentUpdate(result);
+          if (saved.success) setReceiptOrder(saved.order || result.order);
         }
       }
     }),
