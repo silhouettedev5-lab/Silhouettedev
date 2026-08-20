@@ -133,3 +133,9 @@
 - **Rollback/integrity evidence:** a disposable Electron-runtime Clinical test created a specialist, draft, and record; a forced JSON failure during delete rolled back the record and audit-setting write, preserving unrelated inventory. The successful retry deleted only the clinical record and added the existing clinical audit entry. `npm run test:billing` passed **17/17** including Billing, Draft, Payment, Record Delete, Entity, unsafe-partial, and Clinical mutation coverage. Focused Clinical suite passed **16/16**. The Phase 5 combined route suites (Inventory **13/13**, PR **5/5**, Expenses **4/4**, Settings **5/5**, Records **13/13**) and sync suite **6/6** passed; production React build passed.
 - **Safety status:** no schema change; sync remained disabled, no queue scan/deletion/processing was introduced, no Supabase activity occurred, and all write tests used temporary/disposable databases.
 - **Phase 5 result:** **PHASE 5 COMPLETE - PASS.**
+
+## Phase 6 - final single-branch release certification
+
+- **Source verification:** baseline `1f7bac4`; production React renderer build and all focused Phase 5 regression suites passed. Final current-React generic persistence search remained zero. Sync is explicit opt-in and no Supabase/queue processing was introduced.
+- **Release gate status:** **FAIL / certification incomplete.** The local installer build did not produce an artifact within two bounded attempts, so packaged launch and workflow verification could not occur. Five cold starts, a new 30-minute soak, target-monitor checks, and a completed disposable database integrity check are also incomplete. No source defect was inferred and no code was changed.
+- **Required next action:** finish release-only packaging and the missing disposable-profile measurements; do not begin cloud or multi-branch work until `STABLE_SINGLE_BRANCH_RELEASE_GATE.md` can be upgraded to PASS.
