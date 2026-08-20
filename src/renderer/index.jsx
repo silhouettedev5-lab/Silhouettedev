@@ -6321,10 +6321,10 @@ function prefetchStartupData(electronAPI) {
   const api = electronAPI || window.electronAPI;
   const loadStartup = api && typeof api.loadStartupData === "function"
     ? api.loadStartupData
-    : (api && typeof api.loadData === "function" ? api.loadData : null);
+    : null;
   if (!loadStartup) return null;
 
-  const loadLabel = api && typeof api.loadStartupData === "function" ? "api.loadStartupData" : "api.loadData";
+  const loadLabel = "api.loadStartupData";
   const startedAt = performance.now();
   perfMark(`${loadLabel} prefetch started`);
   return loadStartup()

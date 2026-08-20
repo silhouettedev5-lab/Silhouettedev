@@ -379,7 +379,8 @@ function buildDashboardViewModel({ data, currentUser, appDate = new Date(), summ
   const orders = data && data.orders ? data.orders : [];
   const inventory = data && data.inventory ? data.inventory : [];
   const expenses = data && data.expenses ? data.expenses : [];
-  const cards = {
+  const suppliedCards = data && data.dashboardSummary && data.dashboardSummary.cards;
+  const cards = suppliedCards || {
     ...getDashboardCardTotals(orders, appDate),
     ...getExpenseProfitTotals(orders, expenses, appDate)
   };

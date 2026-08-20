@@ -1144,12 +1144,57 @@ function createStorage({ userDataPath, legacyFilePath }) {
   function monthBounds(value = new Date()) {
     const selected = value instanceof Date ? new Date(value) : new Date(value || new Date());
     const safeDate = Number.isNaN(selected.getTime()) ? new Date() : selected;
+    const nextDay = new Date(safeDate);
+    nextDay.setDate(nextDay.getDate() + 1);
     const start = new Date(safeDate.getFullYear(), safeDate.getMonth(), 1);
     const end = new Date(safeDate.getFullYear(), safeDate.getMonth() + 1, 1);
     return {
       selectedDate: toLocalDateKey(safeDate),
+      nextDate: toLocalDateKey(nextDay),
       monthStart: toLocalDateKey(start),
       nextMonthStart: toLocalDateKey(end)
+    };
+  }
+
+  function loadDashboardSummary(d, bounds) {
+    const day = d.prepare(`
+      SELECT
+        COUNT(*) AS patients,
+        COALESCE(SUM(total), 0) AS revenue,
+        COALESCE(SUM(discount), 0) AS discounts,
+        COALESCE(SUM(CASE WHEN status = 'PAID' THEN 1 ELSE 0 END), 0) AS full_payments,
+        COALESCE(SUM(balance), 0) AS outstanding,
+        COALESCE(SUM(CASE WHEN payment_status = 'installment' AND balance > 0 THEN 1 ELSE 0 END), 0) AS outstanding_patients
+      FROM orders
+      WHERE julianday(date) >= julianday(?) AND julianday(date) < julianday(?)
+    `).get(bounds.selectedDate, bounds.nextDate);
+    const monthlyRevenue = d.prepare(`
+      SELECT COALESCE(SUM(total), 0) AS value
+      FROM orders
+      WHERE julianday(date) >= julianday(?) AND julianday(date) < julianday(?)
+    `).get(bounds.monthStart, bounds.nextMonthStart).value;
+    const expenses = d.prepare(`
+      SELECT
+        COALESCE(SUM(CASE WHEN julianday(date) >= julianday(?) AND julianday(date) < julianday(?) THEN amount ELSE 0 END), 0) AS daily,
+        COALESCE(SUM(CASE WHEN julianday(date) >= julianday(?) AND julianday(date) < julianday(?) THEN amount ELSE 0 END), 0) AS monthly
+      FROM expenses
+    `).get(bounds.selectedDate, bounds.nextDate, bounds.monthStart, bounds.nextMonthStart);
+    const todaysRevenue = Number(day.revenue || 0);
+    const todaysExpenses = Number(expenses.daily || 0);
+    const monthlyExpenses = Number(expenses.monthly || 0);
+    return {
+      cards: {
+        todaysRevenue,
+        todaysPatients: Number(day.patients || 0),
+        todaysDiscounts: Number(day.discounts || 0),
+        todaysFullPayments: Number(day.full_payments || 0),
+        todaysOutstanding: Number(day.outstanding || 0),
+        todaysOutstandingPatients: Number(day.outstanding_patients || 0),
+        todaysExpenses,
+        todaysProfit: todaysRevenue - todaysExpenses,
+        monthlyExpenses,
+        monthlyProfit: Number(monthlyRevenue || 0) - monthlyExpenses
+      }
     };
   }
 
@@ -1163,32 +1208,18 @@ function createStorage({ userDataPath, legacyFilePath }) {
 
     const d = openDb();
     const bounds = monthBounds(options.date || new Date());
-    const users = d.prepare('SELECT * FROM users ORDER BY record_order').all().map(mapUserRow);
-    const inventory = d.prepare('SELECT * FROM inventory ORDER BY record_order').all().map(mapInventoryRow);
     const serviceStmt = d.prepare('SELECT * FROM order_services WHERE order_pk = ? ORDER BY line_index');
     const orders = d.prepare(`
       SELECT * FROM orders
       WHERE julianday(date) >= julianday(?) AND julianday(date) < julianday(?)
       ORDER BY date DESC, time DESC, record_order DESC
-    `).all(bounds.monthStart, bounds.nextMonthStart).map((row) => mapOrderRow(row, serviceStmt));
-    const profile = d.prepare('SELECT * FROM company_profile WHERE id = 1').get();
-    const expenses = loadExpensesFromDb(d).filter((expense) => {
-      const date = new Date(expense.date);
-      return !Number.isNaN(date.getTime()) &&
-        date.toISOString().slice(0, 10) >= bounds.monthStart &&
-        date.toISOString().slice(0, 10) < bounds.nextMonthStart;
-    });
+    `).all(bounds.selectedDate, bounds.nextDate).map((row) => mapOrderRow(row, serviceStmt));
+    const dashboardSummary = loadDashboardSummary(d, bounds);
 
-    console.log(`[PERF] storage.loadDashboardData completed: ${Date.now() - startedAt}ms date=${bounds.selectedDate} orders=${orders.length} inventory=${inventory.length} expenses=${expenses.length}`);
+    console.log(`[PERF] storage.loadDashboardData completed: ${Date.now() - startedAt}ms date=${bounds.selectedDate} detailOrders=${orders.length}`);
     return {
-      users,
-      prList: [],
-      inventory,
-      drafts: [],
       orders,
-      auditLog: [],
-      expenses,
-      companyProfile: mapCompanyProfileRow(profile) || {},
+      dashboardSummary,
       dashboardOnly: true,
       dashboardDate: bounds.selectedDate,
       dashboardMonthStart: bounds.monthStart
@@ -1202,7 +1233,7 @@ function createStorage({ userDataPath, legacyFilePath }) {
           resolve(loadDashboardData(options));
         } catch (err) {
           console.error('[STORAGE] Failed to load dashboard data:', err.message);
-          resolve({ users: [], prList: [], inventory: [], drafts: [], orders: [], auditLog: [], expenses: [], companyProfile: {}, dashboardOnly: true });
+          resolve({ orders: [], dashboardSummary: { cards: {} }, dashboardOnly: true });
         }
       });
     });

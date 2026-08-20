@@ -1130,7 +1130,6 @@ function App({ initialPath, electronAPI, initialUser, initialData, startupDataPr
   const firstCommitLogged = React.useRef(false);
   const startupReadyNotified = React.useRef(false);
   const routeNavigationStartedAt = React.useRef(null);
-  const fullDataLoadedRef = React.useRef(false);
 
   function notifyStartupReady(reason = "startup-ready") {
     if (startupReadyNotified.current) return;
@@ -1171,7 +1170,7 @@ function App({ initialPath, electronAPI, initialUser, initialData, startupDataPr
   React.useEffect(() => {
     let cancelled = false;
     const api = electronAPI || window.electronAPI;
-    const loadStartup = api && typeof api.loadStartupData === "function" ? api.loadStartupData : (api && typeof api.loadData === "function" ? api.loadData : null);
+    const loadStartup = api && typeof api.loadStartupData === "function" ? api.loadStartupData : null;
     if (initialData) {
       setAuthLoading(false);
       notifyStartupReady("initial-data-present");
@@ -1187,9 +1186,7 @@ function App({ initialPath, electronAPI, initialUser, initialData, startupDataPr
 
     setAuthLoading(true);
     const loadStartedAt = performance.now();
-    const loadLabel = startupDataPromise
-      ? (api && typeof api.loadStartupData === "function" ? "api.loadStartupData prefetch" : "api.loadData prefetch")
-      : (api && typeof api.loadStartupData === "function" ? "api.loadStartupData" : "api.loadData");
+    const loadLabel = startupDataPromise ? "api.loadStartupData prefetch" : "api.loadStartupData";
     perfMark(`${loadLabel} awaiting`);
     startupPromise
       .then((data) => {
@@ -1229,34 +1226,6 @@ function App({ initialPath, electronAPI, initialUser, initialData, startupDataPr
     window.addEventListener("silhouette-data-updated", handleDataUpdated);
     return () => window.removeEventListener("silhouette-data-updated", handleDataUpdated);
   }, []);
-
-  React.useEffect(() => {
-    if (!currentUser || fullDataLoadedRef.current || authData?.inventory) return;
-    fullDataLoadedRef.current = true;
-    const api = electronAPI || window.electronAPI;
-    if (!api || typeof api.loadData !== "function") return;
-    const timerId = setTimeout(() => {
-      api.loadData()
-        .then((fullData) => {
-          if (fullData && typeof fullData === "object" && !authData?.inventory) {
-            setAuthData((prev) => ({
-              ...prev,
-              inventory: fullData.inventory || [],
-              orders: fullData.orders || [],
-              drafts: fullData.drafts || [],
-              expenses: fullData.expenses || [],
-              prList: fullData.prList || [],
-              auditLog: fullData.auditLog || []
-            }));
-          }
-        })
-        .catch((err) => {
-          console.error("[APP] Background inventory load failed:", err);
-          fullDataLoadedRef.current = false;
-        });
-    }, 100);
-    return () => clearTimeout(timerId);
-  }, [currentUser, electronAPI]);
 
   React.useEffect(() => {
     if (!successState || !pendingUser) return undefined;

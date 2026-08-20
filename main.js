@@ -3,6 +3,7 @@ const path = require("path");
 const { fork } = require("child_process");
 const { createStorage } = require("./storage");
 const { createCloudSyncEngine } = require("./src/main/sync/syncEngine");
+const { createSyncConfig } = require("./src/main/sync/syncConfig");
 
 const startupStartedAt = Date.now();
 
@@ -144,9 +145,39 @@ function getCloudSyncEngine() {
   return cloudSyncEngine;
 }
 
+function getSyncConfig() {
+  return createSyncConfig({ userDataPath: app.getPath("userData") });
+}
+
+function isCloudSyncExplicitlyDisabled() {
+  return getSyncConfig().disabled === true;
+}
+
+function disabledSyncStatus() {
+  const config = getSyncConfig();
+  return {
+    enabled: false,
+    configured: Boolean(config.supabaseUrl && config.apiKey),
+    branchId: config.branchId || "BR001",
+    health: "disabled",
+    online: false
+  };
+}
+
+function requestCloudSync(delayMs = 0) {
+  if (isCloudSyncExplicitlyDisabled()) return disabledSyncStatus();
+  return getCloudSyncEngine().requestSync(delayMs);
+}
+
 function startCloudSyncEngine(reason = "startup") {
   if (cloudSyncStartRequested) return;
   cloudSyncStartRequested = true;
+  if (isCloudSyncExplicitlyDisabled()) {
+    const status = disabledSyncStatus();
+    logPerf("Cloud sync engine skipped", `reason=${reason} disabled=true`);
+    broadcastSyncStatus(status);
+    return;
+  }
   setTimeout(() => {
     try {
       logPerf("Cloud sync engine start requested", `reason=${reason}`);
@@ -506,7 +537,7 @@ function runQueuedSave() {
         console.error('[SAVE] Worker save failed:', result.error || 'Unknown save error');
       } else {
         console.log('[SAVE] Worker saved queued data successfully');
-        getCloudSyncEngine().requestSync(0);
+        requestCloudSync(0);
       }
     })
     .catch((error) => {
@@ -639,7 +670,7 @@ ipcMain.handle("update-record-order", async (event, payload) => {
   try {
     const result = await updateRecordOrderInWorker(payload || {});
     if (result && result.success === false) return result;
-    getCloudSyncEngine().requestSync(0);
+    requestCloudSync(0);
     return result || { success: true };
   } catch (error) {
     console.error("[SAVE] Update record worker failed:", error);
@@ -651,7 +682,7 @@ ipcMain.handle("delete-record-order", async (event, payload) => {
   try {
     const result = await deleteRecordOrderInWorker(payload || {});
     if (result && result.success === false) return result;
-    getCloudSyncEngine().requestSync(0);
+    requestCloudSync(0);
     return result || { success: true };
   } catch (error) {
     console.error("[SAVE] Delete record worker failed:", error);
@@ -677,7 +708,7 @@ ipcMain.handle("create-user-account", async (event, payload) => {
   try {
     const result = await createUserAccountInWorker(payload || {});
     if (result && result.success === false) return result;
-    getCloudSyncEngine().requestSync(0);
+    requestCloudSync(0);
     return result || { success: true };
   } catch (error) {
     console.error("[SAVE] Create user worker failed:", error);
@@ -791,7 +822,7 @@ ipcMain.handle("restore-data", async (event) => {
           throw new Error(result && result.error ? result.error : 'Restore failed');
         }
         console.log('[RESTORE] Data restored successfully');
-        getCloudSyncEngine().requestSync(0);
+        requestCloudSync(0);
 
         BrowserWindow.fromWebContents(event.sender).reload();
         return { success: true };
@@ -859,6 +890,7 @@ ipcMain.on('window-close', (event) => {
 
 ipcMain.handle('sync-status', async () => {
   try {
+    if (isCloudSyncExplicitlyDisabled()) return disabledSyncStatus();
     return getCloudSyncEngine().getStatus();
   } catch (error) {
     return { enabled: false, health: 'failed', error: error.message };
@@ -867,6 +899,7 @@ ipcMain.handle('sync-status', async () => {
 
 ipcMain.handle('sync-run-now', async () => {
   try {
+    if (isCloudSyncExplicitlyDisabled()) return disabledSyncStatus();
     return await getCloudSyncEngine().runOnce();
   } catch (error) {
     return { enabled: false, health: 'failed', error: error.message };

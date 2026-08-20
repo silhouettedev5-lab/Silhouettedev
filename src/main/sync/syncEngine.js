@@ -17,6 +17,9 @@ class CloudSyncEngine {
 
   start() {
     if (this.started) return;
+    if (this.config.disabled) {
+      return this.emitStatus({ health: "disabled", online: false, queueOnly: true });
+    }
     this.started = true;
     this.requestSync(1000);
     this.timer = setInterval(() => this.requestSync(), this.config.intervalMs || 30000);

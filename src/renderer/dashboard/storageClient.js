@@ -10,28 +10,35 @@ function getElectronAPI(electronAPI = globalThis.window && globalThis.window.ele
 function loaderCountSummary(data = {}) {
   return [
     `orders=${Array.isArray(data.orders) ? data.orders.length : 0}`,
-    `inventory=${Array.isArray(data.inventory) ? data.inventory.length : 0}`,
-    `expenses=${Array.isArray(data.expenses) ? data.expenses.length : 0}`,
-    `users=${Array.isArray(data.users) ? data.users.length : 0}`
+    `summary=${data.dashboardSummary && data.dashboardSummary.cards ? "present" : "missing"}`
   ].join(" ");
 }
 
 async function loadDashboardData(electronAPI, options = {}) {
   const api = getElectronAPI(electronAPI);
-  const loader = typeof api.loadDashboardData === "function" ? "api.loadDashboardData" : "api.loadData fallback";
+  const usesNarrowLoader = typeof api.loadDashboardData === "function";
+  const loader = usesNarrowLoader ? "api.loadDashboardData" : "api.loadData fallback";
   console.info(`[LOADER] Dashboard started loader=${loader}`);
-  const data = typeof api.loadDashboardData === "function"
+  const data = usesNarrowLoader
     ? await api.loadDashboardData(options)
     : await api.loadData();
+  if (!usesNarrowLoader) {
+    return {
+      users: data.users || [],
+      prList: data.prList || [],
+      inventory: data.inventory || [],
+      drafts: data.drafts || [],
+      orders: data.orders || [],
+      expenses: data.expenses || [],
+      auditLog: data.auditLog || [],
+      companyProfile: data.companyProfile || {}
+    };
+  }
   const result = {
-    users: data.users || [],
-    prList: data.prList || [],
-    inventory: data.inventory || [],
-    drafts: data.drafts || [],
     orders: data.orders || [],
-    expenses: data.expenses || [],
-    auditLog: data.auditLog || [],
-    companyProfile: data.companyProfile || {}
+    dashboardSummary: data.dashboardSummary || null,
+    dashboardOnly: Boolean(data.dashboardOnly),
+    dashboardDate: data.dashboardDate || null
   };
   console.info(`[LOADER] Dashboard rows returned ${loaderCountSummary(result)}`);
   return result;
