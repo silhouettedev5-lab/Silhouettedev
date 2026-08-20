@@ -151,8 +151,8 @@ function getSyncConfig() {
   return createSyncConfig({ userDataPath: app.getPath("userData") });
 }
 
-function isCloudSyncExplicitlyDisabled() {
-  return getSyncConfig().disabled === true;
+function isCloudSyncEnabled() {
+  return getSyncConfig().enabled === true;
 }
 
 function disabledSyncStatus() {
@@ -167,16 +167,16 @@ function disabledSyncStatus() {
 }
 
 function requestCloudSync(delayMs = 0) {
-  if (isCloudSyncExplicitlyDisabled()) return disabledSyncStatus();
+  if (!isCloudSyncEnabled()) return disabledSyncStatus();
   return getCloudSyncEngine().requestSync(delayMs);
 }
 
 function startCloudSyncEngine(reason = "startup") {
   if (cloudSyncStartRequested) return;
   cloudSyncStartRequested = true;
-  if (isCloudSyncExplicitlyDisabled()) {
+  if (!isCloudSyncEnabled()) {
     const status = disabledSyncStatus();
-    logPerf("Cloud sync engine skipped", `reason=${reason} disabled=true`);
+    logPerf("Cloud sync engine skipped", `reason=${reason} enabled=false`);
     broadcastSyncStatus(status);
     return;
   }
@@ -270,6 +270,26 @@ function loadStartupDataInWorker() {
     saveWorkerCallbacks.set(id, { resolve, reject });
     worker.send({
       type: "load-startup",
+      id,
+      paths: {
+        userDataPath: app.getPath("userData"),
+        legacyFilePath: getLegacyFilePath()
+      }
+    }, (error) => {
+      if (!error) return;
+      saveWorkerCallbacks.delete(id);
+      reject(error);
+    });
+  });
+}
+
+function loadCompanyLogoInWorker() {
+  return new Promise((resolve, reject) => {
+    const worker = getSaveWorker();
+    const id = ++saveWorkerRequestId;
+    saveWorkerCallbacks.set(id, { resolve, reject });
+    worker.send({
+      type: "load-company-logo",
       id,
       paths: {
         userDataPath: app.getPath("userData"),
@@ -604,6 +624,16 @@ ipcMain.handle("load-startup-data", async () => {
   } catch (error) {
     console.error("[LOAD] Startup data worker failed:", error);
     return { users: [], companyProfile: {}, counts: {}, startupOnly: true };
+  }
+});
+
+ipcMain.handle("load-company-logo", async () => {
+  try {
+    const logo = await loadCompanyLogoInWorker();
+    return typeof logo === "string" ? logo : "";
+  } catch (error) {
+    console.error("[STARTUP] Company logo load failed:", error && error.message ? error.message : error);
+    return "";
   }
 });
 

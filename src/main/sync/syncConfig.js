@@ -55,9 +55,15 @@ function createSyncConfig(options = {}) {
   const apiKey = serviceRoleKey || anonKey;
 
   const disabled = readBoolean(env.SILHOUETTE_SYNC_DISABLED, false) || fileConfig.disabled === true;
+  const explicitlyEnabled = readBoolean(env.SILHOUETTE_SYNC_ENABLED, fileConfig.enabled === true);
+  const configured = Boolean(supabaseUrl && apiKey && accessToken);
   return {
-    enabled: Boolean(!disabled && supabaseUrl && apiKey && accessToken),
+    // Cloud sync is opt-in during single-branch stabilization. Credentials alone
+    // must never start a queue scan, timer, or network activity on local launch.
+    enabled: Boolean(explicitlyEnabled && !disabled && configured),
     disabled,
+    explicitlyEnabled,
+    configured,
     supabaseUrl,
     apiKey,
     accessToken,

@@ -69,6 +69,13 @@ process.on("message", async (message) => {
       if (process.send) process.send({ type: "load-result", id: message.id, data: data || {} });
       return;
     }
+    if (message.type === "load-company-logo") {
+      const data = typeof store.loadCompanyLogoAsync === "function"
+        ? await store.loadCompanyLogoAsync()
+        : store.loadCompanyLogo();
+      if (process.send) process.send({ type: "load-result", id: message.id, data: typeof data === "string" ? data : "" });
+      return;
+    }
     if (message.type === "load-audit-page") {
       const startedAt = Date.now();
       logWorkerPerf("loadAuditPage started", `id=${message.id}`);

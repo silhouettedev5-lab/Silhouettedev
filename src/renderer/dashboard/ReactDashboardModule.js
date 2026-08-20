@@ -34,6 +34,10 @@ const { ResponsiveTableContainer } = require("../shared/ResponsiveTableContainer
 
 const h = React.createElement;
 
+function dashboardDebugLog(message) {
+  if (typeof window !== "undefined" && window.__SILHOUETTE_DEBUG_PERF === true) console.info(message);
+}
+
 function renderPortal(node) {
   if (typeof document !== "undefined" && document.body) return ReactDOM.createPortal(node, document.body);
   return node;
@@ -537,7 +541,7 @@ function ReactDashboardModule({ currentUser, electronAPI, initialData, onNavigat
     setError(null);
     try {
       const nextData = await loadDashboardData(electronAPI, { date: summaryDateKey });
-      console.info(`[LOADER] Dashboard React state update requested ${dashboardDataCountSummary(nextData)}`);
+      dashboardDebugLog(`[LOADER] Dashboard React state update requested ${dashboardDataCountSummary(nextData)}`);
       setData(nextData);
       hasLoadedRef.current = true;
     } catch (err) {
@@ -554,7 +558,7 @@ function ReactDashboardModule({ currentUser, electronAPI, initialData, onNavigat
 
   React.useEffect(() => {
     if (!data) return;
-    console.info(`[LOADER] Dashboard React state received ${dashboardDataCountSummary(data)}`);
+    dashboardDebugLog(`[LOADER] Dashboard React state received ${dashboardDataCountSummary(data)}`);
   }, [data]);
 
   React.useEffect(() => {
@@ -581,7 +585,7 @@ function ReactDashboardModule({ currentUser, electronAPI, initialData, onNavigat
   const user = currentUser || { fullName: "React Shell User", role: "Staff" };
   const selectedDate = summaryDate || new Date();
   const viewModel = buildDashboardViewModel({ data, currentUser: user, appDate: selectedDate, summaryDate: selectedDate });
-  console.info(`[LOADER] Dashboard post-load filter sourceRows=${Array.isArray(data.orders) ? data.orders.length : 0} selectedDate=${summaryDateKey} todayPatients=${viewModel.cards.todaysPatients || 0} dailyTestRows=${Array.isArray(viewModel.dailyTestSummary) ? viewModel.dailyTestSummary.length : 0}`);
+  dashboardDebugLog(`[LOADER] Dashboard post-load filter sourceRows=${Array.isArray(data.orders) ? data.orders.length : 0} selectedDate=${summaryDateKey} todayPatients=${viewModel.cards.todaysPatients || 0} dailyTestRows=${Array.isArray(viewModel.dailyTestSummary) ? viewModel.dailyTestSummary.length : 0}`);
   if (!viewModel.canView) {
     return h("section", { className: "react-placeholder-view" }, h("h2", null, "Dashboard"), h("p", null, "Please log in to view the dashboard."));
   }

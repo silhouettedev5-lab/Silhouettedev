@@ -9,7 +9,18 @@ const { ROUTES, DEFAULT_ROUTE, normalizeRoutePath, routeFromLocation } = require
 const h = React.createElement;
 const SESSION_USER_KEY = "silhouette.react.currentUser";
 
+function performanceDebugEnabled() {
+  if (typeof window === "undefined") return false;
+  if (window.__SILHOUETTE_DEBUG_PERF === true) return true;
+  try {
+    return new URLSearchParams(window.location.search).get("debugPerf") === "1" || window.localStorage.getItem("silhouette.debugPerf") === "1";
+  } catch (_) {
+    return false;
+  }
+}
+
 function perfMark(label, details = "") {
+  if (!performanceDebugEnabled()) return;
   if (typeof window !== "undefined" && typeof window.__silhouettePerfMark === "function") {
     window.__silhouettePerfMark(label, details);
     return;
@@ -221,7 +232,16 @@ function LoginMediaPanel({ media = {} }) {
   );
 }
 
-function SuccessView({ title, greeting, message, seconds }) {
+function SuccessView({ title, greeting, message, onComplete }) {
+  const [seconds, setSeconds] = React.useState(4);
+  React.useEffect(() => {
+    const countdown = setInterval(() => setSeconds((current) => Math.max(1, current - 1)), 1000);
+    const timer = setTimeout(onComplete, 4000);
+    return () => {
+      clearInterval(countdown);
+      clearTimeout(timer);
+    };
+  }, [onComplete]);
   return h("main", { className: "auth-screen" },
     h("section", { className: "auth-card auth-card-success" },
       h("div", { className: "success-particles" }, Array.from({ length: 14 }).map((_, index) => h("span", { key: index }))),
@@ -861,6 +881,121 @@ function HeaderClock() {
   );
 }
 
+function CompanyLogo({ companyProfile, electronAPI }) {
+  const startupLogo = companyProfile && companyProfile.logo ? companyProfile.logo : "";
+  const [logo, setLogo] = React.useState(startupLogo);
+
+  React.useEffect(() => {
+    if (startupLogo) {
+      setLogo(startupLogo);
+      return undefined;
+    }
+    const api = electronAPI || window.electronAPI;
+    if (!api || typeof api.loadCompanyLogo !== "function") return undefined;
+    let cancelled = false;
+    api.loadCompanyLogo().then((nextLogo) => {
+      if (!cancelled && typeof nextLogo === "string" && nextLogo) setLogo(nextLogo);
+    }).catch((error) => console.error("[STARTUP] Company logo load failed:", error));
+    return () => { cancelled = true; };
+  }, [startupLogo, electronAPI]);
+
+  return logo
+    ? h("img", { className: "sidebar-logo-image", src: logo, alt: `${companyProfile?.name || "Silhouette"} logo` })
+    : h("div", { className: "sidebar-logo-mark" }, "+");
+}
+
+function HeaderPatientSearch({ onSelect }) {
+  const [query, setQuery] = React.useState("");
+  const [matches, setMatches] = React.useState([]);
+  const [loading, setLoading] = React.useState(false);
+  const [activeIndex, setActiveIndex] = React.useState(0);
+  const debouncedQuery = useDebouncedValue(query, 200);
+  const requestRef = React.useRef(0);
+
+  React.useEffect(() => {
+    const requestId = ++requestRef.current;
+    const searchQuery = debouncedQuery.trim();
+    if (!searchQuery) {
+      setMatches([]);
+      setLoading(false);
+      setActiveIndex(0);
+      return undefined;
+    }
+    const api = window.electronAPI;
+    if (!api || typeof api.searchPatients !== "function") {
+      setLoading(false);
+      return undefined;
+    }
+    setLoading(true);
+    api.searchPatients(searchQuery, { limit: 10 })
+      .then((rows) => {
+        if (requestId === requestRef.current) {
+          setMatches(Array.isArray(rows) ? rows : []);
+          setActiveIndex(0);
+        }
+      })
+      .catch((error) => {
+        if (requestId === requestRef.current) {
+          console.error("[SEARCH] Patient autocomplete failed:", error);
+          setMatches([]);
+        }
+      })
+      .finally(() => {
+        if (requestId === requestRef.current) setLoading(false);
+      });
+    return undefined;
+  }, [debouncedQuery]);
+
+  function selectPatient(patient) {
+    onSelect(patient);
+    setQuery("");
+    setMatches([]);
+  }
+
+  return h("div", { className: "header-search-wrap" },
+    h("span", null, "\u{1F50D}"),
+    h("input", {
+      value: query,
+      onChange: (event) => { setQuery(event.target.value); setMatches([]); },
+      onKeyDown: (event) => {
+        if (event.key === "Escape") {
+          setQuery("");
+          setMatches([]);
+        } else if (event.key === "ArrowDown" && matches.length) {
+          event.preventDefault();
+          setActiveIndex((index) => Math.min(index + 1, matches.length - 1));
+        } else if (event.key === "ArrowUp" && matches.length) {
+          event.preventDefault();
+          setActiveIndex((index) => Math.max(index - 1, 0));
+        } else if (event.key === "Enter" && matches.length) {
+          event.preventDefault();
+          selectPatient(matches[activeIndex] || matches[0]);
+        }
+      },
+      placeholder: "Search patients, reports, PID, phone...",
+      autoComplete: "off",
+      role: "combobox",
+      "aria-expanded": Boolean(query.trim() && (matches.length || loading)),
+      "aria-controls": "header-patient-results"
+    }),
+    matches.length || loading ? h("div", { id: "header-patient-results", className: "header-search-results", role: "listbox" },
+      loading && !matches.length ? h("div", { className: "module-muted" }, "Searching...") : null,
+      matches.map((order, index) => h("button", {
+        key: `${order?.id}-${order?.pid}-${order?.date}-${order?.time}`,
+        type: "button",
+        role: "option",
+        "aria-selected": index === activeIndex,
+        className: index === activeIndex ? "active" : "",
+        onMouseEnter: () => setActiveIndex(index),
+        onClick: () => selectPatient(order)
+      },
+      h("strong", null, order?.patientName || "Unknown Patient"),
+      h("span", null, `${order?.pid || "-"} \u00B7 ${order?.contact || order?.phone || "-"} \u00B7 ${order?.status || "-"}`)
+      ))
+    ) : null
+  );
+}
+
 function WindowTitleBar({ title }) {
   const [visible, setVisible] = React.useState(false);
 
@@ -923,54 +1058,14 @@ function AppShell({ currentPath, currentUser, appData, onNavigate, onLogout, chi
   const [collapsed, setCollapsed] = React.useState(false);
   const [drawerOpen, setDrawerOpen] = React.useState(false);
   const [panel, setPanel] = React.useState(null);
-  const [headerSearch, setHeaderSearch] = React.useState("");
-  const [headerMatches, setHeaderMatches] = React.useState([]);
-  const [headerSearchLoading, setHeaderSearchLoading] = React.useState(false);
-  const [headerActiveIndex, setHeaderActiveIndex] = React.useState(0);
   const [headerPatient, setHeaderPatient] = React.useState(null);
   const [headerReceipt, setHeaderReceipt] = React.useState(null);
   const [closeConfirmOpen, setCloseConfirmOpen] = React.useState(false);
   const [draftCount, setDraftCount] = React.useState(() => appData && Array.isArray(appData.drafts) ? appData.drafts.length : 0);
   const routes = ROUTES.filter((route) => route.path !== "/legacy");
   const initials = currentUser && currentUser.fullName ? currentUser.fullName.slice(0, 1).toUpperCase() : "S";
-  const debouncedHeaderSearch = useDebouncedValue(headerSearch, 200);
-  const headerSearchRequestRef = React.useRef(0);
   const companyProfile = appData && appData.companyProfile ? appData.companyProfile : {};
-  const companyLogo = companyProfile.logo || "";
   const companyName = companyProfile.name || "Silhouette";
-  React.useEffect(() => {
-    const requestId = ++headerSearchRequestRef.current;
-    const query = debouncedHeaderSearch.trim();
-    if (!query) {
-      setHeaderMatches([]);
-      setHeaderSearchLoading(false);
-      setHeaderActiveIndex(0);
-      return undefined;
-    }
-    const api = window.electronAPI;
-    if (!api || typeof api.searchPatients !== "function") {
-      setHeaderSearchLoading(false);
-      return undefined;
-    }
-    setHeaderSearchLoading(true);
-    api.searchPatients(query, { limit: 10 })
-      .then((rows) => {
-        if (requestId === headerSearchRequestRef.current) {
-          setHeaderMatches(Array.isArray(rows) ? rows : []);
-          setHeaderActiveIndex(0);
-        }
-      })
-      .catch((error) => {
-        if (requestId === headerSearchRequestRef.current) {
-          console.error("[SEARCH] Patient autocomplete failed:", error);
-          setHeaderMatches([]);
-        }
-      })
-      .finally(() => {
-        if (requestId === headerSearchRequestRef.current) setHeaderSearchLoading(false);
-      });
-    return undefined;
-  }, [debouncedHeaderSearch]);
   React.useEffect(() => {
     function requestClose() {
       setCloseConfirmOpen(true);
@@ -1041,9 +1136,7 @@ function AppShell({ currentPath, currentUser, appData, onNavigate, onLogout, chi
     }),
     h("aside", { className: "react-shell-sidebar", "aria-label": "React Navigation" },
       h("div", { className: "sidebar-logo-row" },
-        !collapsed && (companyLogo
-          ? h("img", { className: "sidebar-logo-image", src: companyLogo, alt: `${companyName} logo` })
-          : h("div", { className: "sidebar-logo-mark" }, "+")),
+        !collapsed && h(CompanyLogo, { companyProfile, electronAPI: window.electronAPI }),
         !collapsed ? h("div", { className: "sidebar-logo-text" }, h("strong", null, companyName), h("span", null, "Diagnostics")) : null,
         h("button", {
           type: "button",
@@ -1091,42 +1184,7 @@ function AppShell({ currentPath, currentUser, appData, onNavigate, onLogout, chi
           }, "\u2630"),
           h("button", { className: "shell-action-button calculator-button", type: "button", onClick: () => setPanel("calculator"), "aria-label": "Open test price calculator" }, "\u{1F9EE}")
         ),
-        h("div", { className: "header-search-wrap" },
-          h("span", null, "\u{1F50D}"),
-          h("input", {
-            value: headerSearch,
-            onChange: (event) => { setHeaderSearch(event.target.value); setHeaderMatches([]); },
-            onKeyDown: (event) => {
-              if (event.key === "Escape") {
-                setHeaderSearch("");
-                setHeaderMatches([]);
-              } else if (event.key === "ArrowDown" && headerMatches.length) {
-                event.preventDefault();
-                setHeaderActiveIndex((index) => Math.min(index + 1, headerMatches.length - 1));
-              } else if (event.key === "ArrowUp" && headerMatches.length) {
-                event.preventDefault();
-                setHeaderActiveIndex((index) => Math.max(index - 1, 0));
-              } else if (event.key === "Enter" && headerMatches.length) {
-                event.preventDefault();
-                setHeaderPatient(headerMatches[headerActiveIndex] || headerMatches[0]);
-                setHeaderSearch("");
-                setHeaderMatches([]);
-              }
-            },
-            placeholder: "Search patients, reports, PID, phone...",
-            autoComplete: "off",
-            role: "combobox",
-            "aria-expanded": Boolean(headerSearch.trim() && (headerMatches.length || headerSearchLoading)),
-            "aria-controls": "header-patient-results"
-          }),
-          headerMatches.length || headerSearchLoading ? h("div", { id: "header-patient-results", className: "header-search-results", role: "listbox" },
-            headerSearchLoading && !headerMatches.length ? h("div", { className: "module-muted" }, "Searching...") : null,
-            headerMatches.map((order, index) => h("button", { key: `${order?.id}-${order?.pid}-${order?.date}-${order?.time}`, type: "button", role: "option", "aria-selected": index === headerActiveIndex, className: index === headerActiveIndex ? "active" : "", onMouseEnter: () => setHeaderActiveIndex(index), onClick: () => { setHeaderPatient(order); setHeaderSearch(""); setHeaderMatches([]); } },
-              h("strong", null, order?.patientName || "Unknown Patient"),
-              h("span", null, `${order?.pid || "-"} \u00B7 ${order?.contact || order?.phone || "-"} \u00B7 ${order?.status || "-"}`)
-            ))
-          ) : null
-        ),
+        h(HeaderPatientSearch, { onSelect: setHeaderPatient }),
         h("div", { className: "react-shell-actions" },
           h("button", { className: "shell-action-button clinical-services-button", type: "button", onClick: () => onNavigate("/clinical-services"), "aria-label": "Clinical Services", title: "Clinical Services" }, "\u{1FA7A}"),
           h("div", { className: "shell-date-time" },
@@ -1172,7 +1230,6 @@ function App({ initialPath, electronAPI, initialUser, initialData, startupDataPr
   const [authError, setAuthError] = React.useState("");
   const [authLoading, setAuthLoading] = React.useState(!initialData);
   const [successState, setSuccessState] = React.useState(null);
-  const [successSeconds, setSuccessSeconds] = React.useState(4);
   const firstCommitLogged = React.useRef(false);
   const startupReadyNotified = React.useRef(false);
   const routeNavigationStartedAt = React.useRef(null);
@@ -1272,27 +1329,6 @@ function App({ initialPath, electronAPI, initialUser, initialData, startupDataPr
     window.addEventListener("silhouette-data-updated", handleDataUpdated);
     return () => window.removeEventListener("silhouette-data-updated", handleDataUpdated);
   }, []);
-
-  React.useEffect(() => {
-    if (!successState || !pendingUser) return undefined;
-    setSuccessSeconds(4);
-
-    const countdown = setInterval(() => {
-      setSuccessSeconds((current) => Math.max(1, current - 1));
-    }, 1000);
-
-    const timer = setTimeout(() => {
-      setCurrentUser(pendingUser);
-      setPendingUser(null);
-      setSuccessState(null);
-      navigate(DEFAULT_ROUTE);
-    }, 4000);
-
-    return () => {
-      clearInterval(countdown);
-      clearTimeout(timer);
-    };
-  }, [successState, pendingUser]);
 
   function navigate(path, options = {}) {
     const normalized = normalizeRoutePath(path || DEFAULT_ROUTE);
@@ -1507,7 +1543,14 @@ function App({ initialPath, electronAPI, initialUser, initialData, startupDataPr
         title: "Welcome to your dashboard",
         greeting: greeting.greeting,
         message: greeting.message,
-        seconds: successSeconds
+        onComplete: () => {
+          const nextUser = pendingUser;
+          if (!nextUser) return;
+          setCurrentUser(nextUser);
+          setPendingUser(null);
+          setSuccessState(null);
+          navigate(DEFAULT_ROUTE);
+        }
       })
     );
   }

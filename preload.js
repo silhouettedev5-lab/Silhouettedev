@@ -2,6 +2,7 @@ const { contextBridge, ipcRenderer } = require("electron");
 
 contextBridge.exposeInMainWorld("electronAPI", {
   loadStartupData: () => ipcRenderer.invoke("load-startup-data"),
+  loadCompanyLogo: () => ipcRenderer.invoke("load-company-logo"),
   loadData: () => ipcRenderer.invoke("load-data"),
   loadAuditPage: (options) => ipcRenderer.invoke("load-audit-page", options || {}),
   loadDashboardData: (options) => ipcRenderer.invoke("load-dashboard-data", options || {}),

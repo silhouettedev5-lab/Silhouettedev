@@ -997,8 +997,10 @@ function createStorage({ userDataPath, legacyFilePath }) {
   function loadStartupData() {
     const loadStartedAt = Date.now();
     ensureInitialized();
+    logPerf(`[PERF] storage.loadStartupData initialized: ${Date.now() - loadStartedAt}ms`);
     if (!Database) {
       const legacyData = loadFromLegacyFile();
+      logPerf(`[PERF] storage.loadStartupData legacy read: ${Date.now() - loadStartedAt}ms`);
       return {
         users: Array.isArray(legacyData.users) ? legacyData.users : [],
         companyProfile: legacyData.companyProfile || {},
@@ -1008,8 +1010,25 @@ function createStorage({ userDataPath, legacyFilePath }) {
     }
 
     const d = openDb();
-    const users = d.prepare('SELECT * FROM users ORDER BY record_order').all().map(mapUserRow);
-    const profile = d.prepare('SELECT * FROM company_profile WHERE id = 1').get();
+    logPerf(`[PERF] storage.loadStartupData database ready: ${Date.now() - loadStartedAt}ms`);
+    const usersStatement = d.prepare('SELECT * FROM users ORDER BY record_order');
+    logPerf(`[PERF] storage.loadStartupData users statement prepared: ${Date.now() - loadStartedAt}ms`);
+    const userRows = usersStatement.all();
+    logPerf(`[PERF] storage.loadStartupData users selected: ${Date.now() - loadStartedAt}ms rows=${userRows.length}`);
+    const users = userRows.map(mapUserRow);
+    logPerf(`[PERF] storage.loadStartupData users mapped: ${Date.now() - loadStartedAt}ms`);
+    // The logo can be multi-megabyte image data. Startup needs profile metadata,
+    // not a blocking asset transfer; small legacy logos remain inline while larger
+    // assets are requested independently by the shell after first paint.
+    const profileStatement = d.prepare(`
+      SELECT id, uuid, branch_id, sync_status, name, address, email, contact,
+        CASE WHEN length(logo) <= 65536 THEN logo ELSE '' END AS logo
+      FROM company_profile
+      WHERE id = 1
+    `);
+    logPerf(`[PERF] storage.loadStartupData profile statement prepared: ${Date.now() - loadStartedAt}ms`);
+    const profile = profileStatement.get();
+    logPerf(`[PERF] storage.loadStartupData profile selected: ${Date.now() - loadStartedAt}ms`);
     const counts = {
       users: users.length,
       companyProfile: profile ? 1 : 0
@@ -1031,6 +1050,26 @@ function createStorage({ userDataPath, legacyFilePath }) {
         } catch (err) {
           console.error('[STORAGE] Failed to load startup data:', err.message);
           resolve({ users: [], companyProfile: {}, counts: {}, startupOnly: true });
+        }
+      });
+    });
+  }
+
+  function loadCompanyLogo() {
+    ensureInitialized();
+    if (!Database) return String((loadFromLegacyFile().companyProfile || {}).logo || '');
+    const row = openDb().prepare('SELECT logo FROM company_profile WHERE id = 1').get();
+    return String(row && row.logo || '');
+  }
+
+  function loadCompanyLogoAsync() {
+    return new Promise((resolve) => {
+      setImmediate(() => {
+        try {
+          resolve(loadCompanyLogo());
+        } catch (error) {
+          console.error('[STORAGE] Failed to load company logo:', error.message);
+          resolve('');
         }
       });
     });
@@ -1295,25 +1334,17 @@ function createStorage({ userDataPath, legacyFilePath }) {
     const seen = new Set();
     const results = [];
 
-    function addOrderRows(pattern, remainingLimit) {
+    function addOrderRows(column, pattern, remainingLimit) {
       if (remainingLimit <= 0) return;
+      const allowedColumns = new Set(['pid', 'patient_name', 'id']);
+      if (!allowedColumns.has(column)) return;
       const rows = d.prepare(`
         SELECT o.*
         FROM orders o
-        WHERE o.patient_name LIKE ? ESCAPE '\\'
-           OR o.pid LIKE ? ESCAPE '\\'
-           OR o.id LIKE ? ESCAPE '\\'
-        ORDER BY
-          CASE
-            WHEN o.pid = ? THEN 0
-            WHEN o.patient_name = ? THEN 1
-            WHEN o.patient_name LIKE ? ESCAPE '\\' THEN 2
-            WHEN o.pid LIKE ? ESCAPE '\\' THEN 3
-            ELSE 4
-          END,
-          o.date DESC, o.time DESC, o.record_order DESC
+        WHERE o.${column} LIKE ? ESCAPE '\\'
+        ORDER BY o.date DESC, o.time DESC, o.record_order DESC
         LIMIT ?
-      `).all(pattern, pattern, pattern, normalized.query, normalized.query, prefix, prefix, remainingLimit * 2);
+      `).all(pattern, remainingLimit * 2);
       rows.forEach((row) => {
         const orderKey = String(row.id || row.uuid || '');
         const patientKey = String(row.patient_id || row.pid || row.patient_name || '');
@@ -1324,26 +1355,17 @@ function createStorage({ userDataPath, legacyFilePath }) {
       });
     }
 
-    function addPatientRows(pattern, remainingLimit) {
+    function addPatientRows(column, pattern, remainingLimit) {
       if (remainingLimit <= 0) return;
+      const allowedColumns = new Set(['pid', 'patient_name', 'contact']);
+      if (!allowedColumns.has(column)) return;
       const rows = d.prepare(`
         SELECT p.id AS patient_id_fallback, p.pid, p.patient_name, p.contact, p.last_seen_at
         FROM patients p
-        WHERE p.patient_name LIKE ? ESCAPE '\\'
-           OR p.pid LIKE ? ESCAPE '\\'
-           OR p.contact LIKE ? ESCAPE '\\'
-        ORDER BY
-          CASE
-            WHEN p.pid = ? THEN 0
-            WHEN p.patient_name = ? THEN 1
-            WHEN p.patient_name LIKE ? ESCAPE '\\' THEN 2
-            WHEN p.pid LIKE ? ESCAPE '\\' THEN 3
-            WHEN p.contact LIKE ? ESCAPE '\\' THEN 4
-            ELSE 5
-          END,
-          p.last_seen_at DESC, p.patient_name ASC
+        WHERE p.${column} LIKE ? ESCAPE '\\'
+        ORDER BY p.last_seen_at DESC, p.patient_name ASC
         LIMIT ?
-      `).all(pattern, pattern, pattern, normalized.query, normalized.query, prefix, prefix, prefix, remainingLimit * 2);
+      `).all(pattern, remainingLimit * 2);
       rows.forEach((row) => {
         const key = String(row.patient_id_fallback || row.pid || row.patient_name || '');
         if (!key || seen.has(`patient:${key}`) || results.length >= normalized.limit) return;
@@ -1352,10 +1374,20 @@ function createStorage({ userDataPath, legacyFilePath }) {
       });
     }
 
-    addPatientRows(prefix, normalized.limit);
-    if (results.length < normalized.limit) addOrderRows(prefix, normalized.limit - results.length);
-    if (results.length < normalized.limit) addPatientRows(contains, normalized.limit - results.length);
-    if (results.length < normalized.limit) addOrderRows(contains, normalized.limit - results.length);
+    // Execute narrow, indexed priority searches instead of one broad OR/join
+    // query. This keeps PID/name/contact ranking while avoiding a full join scan.
+    addPatientRows('pid', prefix, normalized.limit);
+    if (results.length < normalized.limit) addOrderRows('pid', prefix, normalized.limit - results.length);
+    if (results.length < normalized.limit) addPatientRows('patient_name', prefix, normalized.limit - results.length);
+    if (results.length < normalized.limit) addOrderRows('patient_name', prefix, normalized.limit - results.length);
+    if (results.length < normalized.limit) addPatientRows('contact', prefix, normalized.limit - results.length);
+    if (results.length < normalized.limit) addOrderRows('id', prefix, normalized.limit - results.length);
+    if (results.length < normalized.limit) addPatientRows('patient_name', contains, normalized.limit - results.length);
+    if (results.length < normalized.limit) addOrderRows('patient_name', contains, normalized.limit - results.length);
+    if (results.length < normalized.limit) addPatientRows('contact', contains, normalized.limit - results.length);
+    if (results.length < normalized.limit) addPatientRows('pid', contains, normalized.limit - results.length);
+    if (results.length < normalized.limit) addOrderRows('pid', contains, normalized.limit - results.length);
+    if (results.length < normalized.limit) addOrderRows('id', contains, normalized.limit - results.length);
     return results.slice(0, normalized.limit);
   }
 
@@ -3650,6 +3682,8 @@ function createStorage({ userDataPath, legacyFilePath }) {
     loadDataAsync,
     loadStartupData,
     loadStartupDataAsync,
+    loadCompanyLogo,
+    loadCompanyLogoAsync,
     loadAuditPage,
     loadAuditPageAsync,
     loadDashboardData,
