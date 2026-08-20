@@ -39,6 +39,7 @@
       "src/main/sync/**/*",
       "dist/renderer/**/*",
       "assets/**/*",
+      "!tests{,/**/*}",
       "!audit{,/**/*}",
       "!seed{,/**/*}",
       "!user-data{,/**/*}",
@@ -48,8 +49,20 @@
       "!**/company-data{,/**/*}",
       "!**/*.db",
       "!**/*.db-wal",
-      "!**/*.db-shm"
+      "!**/*.db-shm",
+      "!**/*.map",
+      "!.git{,/**/*}",
+      "!release{,/**/*}",
+      "!dist/win-unpacked{,/**/*}",
+      "!dist/*.exe",
+      "!dist/*.blockmap",
+      "!dist/latest*.yml",
+      "!dist-phase6-*{,/**/*}"
     ],
+    "directories": {
+      "output": "release"
+    },
+    "electronDist": "node_modules/electron/dist",
     "win": {
       "target": [
         {

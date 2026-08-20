@@ -24,8 +24,8 @@
 | Window controls / shutdown/reopen | MANUAL PASS | Prior controlled close/minimize/maximize verification passed; user reports normal operation. | Packaged repetition remains blocked. |
 | Persistence/restart | PASS | Targeted persistence regressions verify committed data after reopen/load paths. | No full reload required after mutation. |
 | Database integrity | BLOCKED | Read-only `integrity_check`/`foreign_key_check` on the disposable audit profile exceeded the bounded 60-second command window; no result is claimed. | Must complete on a quiet disposable clone. |
-| Packaged installer build | FAIL | Controlled direct builder run (`electron-builder --win dir --publish never`) completed the Electron 38.7.2 `better-sqlite3` rebuild, then stalled in the packager copy map (`taskCount=75`) for more than four minutes before `resources/app.asar` was created. No fresh executable or installer resulted. | `dist` is the configured output directory; its old installer is dated before this release and is not certification evidence. |
-| Packaged executable workflows | BLOCKED | No installer/unpacked runtime existed to launch and test. | Cannot certify development runtime as packaged runtime. |
+| Packaged installer build | PASS | Phase 6C isolated the original `taskCount=75` stall to electron-builder's default native Electron-distribution unpack, before application files or ASAR. A supported local `electronDist` path, a separate `release/` output, and explicit data/output exclusions produced `release/win-unpacked/resources/app.asar` (25.0 MB), then `release/silhouette Setup 1.0.0.exe` (106.2 MB) with exit code 0. | `better-sqlite3` rebuild passed. The runtime input roots are 12 files / 4.1 MB; 73 copied Electron runtime files total about 339.7 MB. |
+| Packaged executable workflows | PARTIAL PASS | Unpacked and installed executables both launched from fresh disposable profiles with `ELECTRON_RUN_AS_NODE` cleared; the installed runtime also completed the existing controlled auto-close hook. Package scans found no audit, seed, profile, staging, company-data, or SQLite files. | Full packaged login and workflow certification remains part of the pending release-only checks below. |
 
 ## Test summary
 
@@ -35,11 +35,10 @@
 
 ## Release-blocking findings
 
-1. **Packaged runtime is unverified:** the direct non-publishing builder stalls after its native dependency rebuild in electron-builder's packaging copy phase, before `resources/app.asar`; no fresh executable or installer exists for certification.
-2. **Required release-only measurements are incomplete:** five cold starts, a new 30-minute idle soak, target-monitor checks, and a completed disposable-database integrity check have no final Phase 6 result.
+1. **Required release-only measurements are incomplete:** five cold starts, a new 30-minute idle soak, target-monitor checks, a completed disposable-database integrity check, and the remaining packaged login/workflow evidence have no final Phase 6 result.
 
 ## Smallest next corrective phase
 
-Resolve the electron-builder packaging-copy stall in a release-build environment, then use its packaged executable against a fresh disposable profile to capture the remaining release measurements. The Phase 6B safety change explicitly excludes audit/profile/database artifacts from packaging; no application architecture or business logic rewrite is indicated.
+Complete the remaining controlled Phase 6 release checks using the newly verified package and disposable profiles. The Phase 6C configuration explicitly excludes audit/profile/database artifacts from packaging; no application architecture or business logic rewrite is indicated.
 
 SINGLE-BRANCH RELEASE GATE — FAIL
