@@ -28,6 +28,12 @@ function logBilling(label, details = "") {
   console.log(`[BILLING] ${label}: ${workerElapsed()}ms${suffix}`);
 }
 
+function logDraft(label, details = "") {
+  if (!performanceDebugEnabled) return;
+  const suffix = details ? ` ${details}` : "";
+  console.log(`[DRAFT] ${label}: ${workerElapsed()}ms${suffix}`);
+}
+
 function summarizeData(data = {}) {
   return [
     `users=${Array.isArray(data.users) ? data.users.length : 0}`,
@@ -172,6 +178,18 @@ process.on("message", async (message) => {
       logBilling("WORKER_RECEIVED", `id=${message.id}`);
       const result = store.createBilling(message.payload || {});
       if (process.send) process.send({ type: "save-result", id: message.id, result: result || { success: false, error: "Billing did not return a result." } });
+      return;
+    }
+    if (message.type === "create-draft" || message.type === "update-draft") {
+      logDraft("WORKER_RECEIVED", `operation=${message.type} id=${message.id}`);
+      const result = store.upsertDraft(message.payload || {});
+      if (process.send) process.send({ type: "save-result", id: message.id, result: result || { success: false, error: "Draft operation did not return a result." } });
+      return;
+    }
+    if (message.type === "delete-draft") {
+      logDraft("WORKER_RECEIVED", `operation=${message.type} id=${message.id}`);
+      const result = store.deleteDraft(message.payload || {});
+      if (process.send) process.send({ type: "save-result", id: message.id, result: result || { success: false, error: "Draft operation did not return a result." } });
       return;
     }
     if (message.type === "save") {

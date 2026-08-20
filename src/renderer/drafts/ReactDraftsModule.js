@@ -1,9 +1,9 @@
 ﻿"use strict";
 
 const React = require("react");
-const { removeDraftByPid, formatCurrency } = require("../billing/billingLogic");
+const { formatCurrency } = require("../billing/billingLogic");
 const { AssemblyLoader } = require("../shared/CardComponents");
-const { loadDraftsData, saveDraftsData } = require("./storageClient");
+const { loadDraftsData, deleteDraft: deleteDraftInStorage } = require("./storageClient");
 
 const h = React.createElement;
 
@@ -56,7 +56,7 @@ function DraftCard({ draft, onContinue, onDelete }) {
   );
 }
 
-function ReactDraftsModule({ electronAPI, initialData, onNavigate }) {
+function ReactDraftsModule({ currentUser, electronAPI, initialData, onNavigate }) {
   const [data, setData] = React.useState(initialData || null);
   const [loading, setLoading] = React.useState(!initialData);
   const [refreshing, setRefreshing] = React.useState(false);
@@ -94,13 +94,23 @@ function ReactDraftsModule({ electronAPI, initialData, onNavigate }) {
 
   React.useEffect(() => { load(); }, []);
 
-  function deleteDraft(draft) {
-    const next = { ...data, drafts: removeDraftByPid(data.drafts || [], draft.pid) };
-    setData(next);
-    if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("silhouette-drafts-updated", { detail: { count: next.drafts.length } }));
-    Promise.resolve(saveDraftsData(next, electronAPI)).catch((err) => {
-      setError(err.message || "Unable to save draft changes.");
-    });
+  async function deleteDraft(draft) {
+    setError(null);
+    try {
+      const result = await deleteDraftInStorage({ id: draft.syncId, pid: draft.pid, currentUser }, electronAPI);
+      if (!result || result.success === false) throw new Error(result && result.error ? result.error : "Unable to delete draft.");
+      const deleted = new Set(result.deletedIds || []);
+      setData((previous) => previous ? {
+        ...previous,
+        drafts: (previous.drafts || []).filter((item) => deleted.size ? !deleted.has(item.syncId) : item.pid !== draft.pid)
+      } : previous);
+      if (typeof window !== "undefined") {
+        const nextCount = Math.max(0, (data && data.drafts ? data.drafts.length : 0) - Math.max(1, deleted.size));
+        window.dispatchEvent(new CustomEvent("silhouette-drafts-updated", { detail: { count: nextCount } }));
+      }
+    } catch (err) {
+      setError(err.message || "Unable to delete draft.");
+    }
   }
 
   function continueDraft(draft) {

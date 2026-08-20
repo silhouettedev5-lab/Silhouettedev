@@ -21,12 +21,27 @@ async function loadDraftsData(electronAPI) {
   };
 }
 
-async function saveDraftsData(data, electronAPI) {
+async function createDraft(payload, electronAPI) {
   const api = getElectronAPI(electronAPI);
-  return api.saveData(data);
+  if (typeof api.createDraft !== "function") throw new Error("Targeted draft storage is unavailable.");
+  return api.createDraft(payload || {});
+}
+
+async function updateDraft(payload, electronAPI) {
+  const api = getElectronAPI(electronAPI);
+  if (typeof api.updateDraft !== "function") throw new Error("Targeted draft storage is unavailable.");
+  return api.updateDraft(payload || {});
+}
+
+async function deleteDraft(payload, electronAPI) {
+  const api = getElectronAPI(electronAPI);
+  if (typeof api.deleteDraft !== "function") throw new Error("Targeted draft storage is unavailable.");
+  return api.deleteDraft(payload || {});
 }
 
 module.exports = {
   loadDraftsData,
-  saveDraftsData
+  createDraft,
+  updateDraft,
+  deleteDraft
 };

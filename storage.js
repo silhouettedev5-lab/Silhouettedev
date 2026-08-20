@@ -13,6 +13,12 @@ function logBilling(label, details = '') {
   console.log(`[BILLING] ${label}${suffix}`);
 }
 
+function logDraft(label, details = '') {
+  if (!performanceDebugEnabled) return;
+  const suffix = details ? ` ${details}` : '';
+  console.log(`[DRAFT] ${label}${suffix}`);
+}
+
 const LOCAL_SCHEMA_VERSION = 2;
 const DEFAULT_BRANCH_ID = process.env.SILHOUETTE_BRANCH_ID || 'BR001';
 const SYNC_STATUSES = new Set(['pending', 'syncing', 'synced', 'failed']);
@@ -949,6 +955,30 @@ function createStorage({ userDataPath, legacyFilePath }) {
     };
   }
 
+  function mapDraftRow(row) {
+    return {
+      pid: row.pid,
+      patientName: row.patient_name,
+      contact: row.contact,
+      referredBy: row.referred_by,
+      referringHospital: row.referring_hospital,
+      staffName: row.staff_name,
+      selectedServices: parseJsonValue(row.selected_services_json, []),
+      discount: row.discount,
+      total: row.total,
+      paymentMethod: row.payment_method,
+      amountPaid: row.amount_paid,
+      balance: row.balance,
+      paymentStatus: row.payment_status,
+      splitPayments: parseJsonValue(row.split_payments_json, { cash: 0, pos: 0, transfer: 0 }),
+      lastSaved: row.last_saved,
+      billingStep: row.billing_step,
+      syncId: row.uuid,
+      branchId: row.branch_id,
+      syncStatus: row.sync_status
+    };
+  }
+
   function mapOrderRow(row, serviceStmt) {
     const order = {
       id: row.id,
@@ -1861,24 +1891,7 @@ function createStorage({ userDataPath, legacyFilePath }) {
     });
     const loadInventory = () => d.prepare('SELECT * FROM inventory ORDER BY record_order').all().map(mapInventoryRow);
     const loadOrders = () => d.prepare('SELECT * FROM orders ORDER BY date DESC, time DESC, record_order DESC').all().map((row) => mapOrderRow(row, serviceStmt));
-    const loadDrafts = () => d.prepare('SELECT * FROM drafts ORDER BY draft_order').all().map((row) => ({
-      pid: row.pid,
-      patientName: row.patient_name,
-      contact: row.contact,
-      age: row.age,
-      gender: row.gender,
-      referredBy: row.referred_by,
-      referringHospital: row.referring_hospital,
-      selectedServices: parseJsonValue(row.selected_services_json, []),
-      paymentMethod: row.payment_method,
-      paymentStatus: row.payment_status,
-      splitPayments: parseJsonValue(row.split_payments_json, null),
-      lastSaved: row.last_saved,
-      billingStep: row.billing_step,
-      syncId: row.uuid,
-      branchId: row.branch_id,
-      syncStatus: row.sync_status
-    }));
+    const loadDrafts = () => d.prepare('SELECT * FROM drafts ORDER BY draft_order').all().map(mapDraftRow);
 
     if (moduleKey === 'billing') {
       result.prList = loadPrList();
@@ -3386,6 +3399,158 @@ function createStorage({ userDataPath, legacyFilePath }) {
     }
   }
 
+  function upsertDraft(payload = {}) {
+    ensureInitialized();
+    if (!Database) return { success: false, error: 'SQLite storage is unavailable.' };
+    const draft = payload.draft || {};
+    const currentUser = payload.currentUser || {};
+    if (!String(draft.patientName || '').trim()) return { success: false, error: 'Draft patient name is required.' };
+
+    const d = openDb();
+    const now = nowIso();
+    const requestedSyncId = isUuid(draft.syncId) ? draft.syncId : null;
+    let savedDraft = null;
+    let created = false;
+    const tx = d.transaction(() => {
+      logDraft('TRANSACTION_BEGIN', `operation=${requestedSyncId ? 'update' : 'upsert'}`);
+      let existing = requestedSyncId ? d.prepare('SELECT * FROM drafts WHERE uuid = ?').get(requestedSyncId) : null;
+      if (!existing) {
+        existing = d.prepare('SELECT * FROM drafts WHERE pid = ? ORDER BY draft_order LIMIT 1').get(String(draft.pid || ''));
+      }
+      created = !existing;
+      const draftOrder = existing
+        ? existing.draft_order
+        : Number(d.prepare('SELECT COALESCE(MAX(draft_order), -1) + 1 AS draft_order FROM drafts').get().draft_order || 0);
+      const row = {
+        draft_order: draftOrder,
+        uuid: (existing && existing.uuid) || requestedSyncId || randomUuid(),
+        patient_name: String(draft.patientName || ''),
+        pid: String(draft.pid || ''),
+        contact: textOrNull(draft.contact),
+        referred_by: textOrNull(draft.referredBy),
+        referring_hospital: textOrNull(draft.referringHospital),
+        staff_name: textOrNull(draft.staffName),
+        selected_services_json: JSON.stringify(Array.isArray(draft.selectedServices) ? draft.selectedServices : []),
+        discount: normalizeNumber(draft.discount),
+        total: normalizeNumber(draft.total),
+        payment_method: String(draft.paymentMethod || 'cash'),
+        amount_paid: normalizeNumber(draft.amountPaid),
+        balance: normalizeNumber(draft.balance),
+        payment_status: String(draft.paymentStatus || 'full'),
+        split_payments_json: JSON.stringify(draft.splitPayments || { cash: 0, pos: 0, transfer: 0 }),
+        last_saved: toIso(draft.lastSaved, now),
+        billing_step: draft.billingStep == null ? null : normalizeNumber(draft.billingStep),
+        branch_id: getBranchId(draft.branchId || currentUser.branchId || (existing && existing.branch_id)),
+        sync_status: 'pending',
+        created_at: (existing && existing.created_at) || now,
+        updated_at: now,
+        last_synced_at: existing ? existing.last_synced_at : null
+      };
+      row.record_hash = hashRecord(draftDomain({
+        syncId: row.uuid,
+        patientName: row.patient_name,
+        pid: row.pid,
+        contact: row.contact,
+        referredBy: row.referred_by,
+        referringHospital: row.referring_hospital,
+        staffName: row.staff_name,
+        selectedServices: parseJsonValue(row.selected_services_json, []),
+        discount: row.discount,
+        total: row.total,
+        paymentMethod: row.payment_method,
+        amountPaid: row.amount_paid,
+        balance: row.balance,
+        paymentStatus: row.payment_status,
+        splitPayments: parseJsonValue(row.split_payments_json, { cash: 0, pos: 0, transfer: 0 }),
+        lastSaved: row.last_saved,
+        billingStep: row.billing_step
+      }, row.draft_order));
+
+      if (existing) {
+        d.prepare(`
+          UPDATE drafts
+          SET uuid = ?, patient_name = ?, pid = ?, contact = ?, referred_by = ?, referring_hospital = ?, staff_name = ?,
+              selected_services_json = ?, discount = ?, total = ?, payment_method = ?, amount_paid = ?, balance = ?,
+              payment_status = ?, split_payments_json = ?, last_saved = ?, billing_step = ?, branch_id = ?,
+              sync_status = 'pending', updated_at = ?, record_hash = ?
+          WHERE draft_order = ?
+        `).run(row.uuid, row.patient_name, row.pid, row.contact, row.referred_by, row.referring_hospital, row.staff_name,
+          row.selected_services_json, row.discount, row.total, row.payment_method, row.amount_paid, row.balance,
+          row.payment_status, row.split_payments_json, row.last_saved, row.billing_step, row.branch_id,
+          row.updated_at, row.record_hash, row.draft_order);
+      } else {
+        d.prepare(`
+          INSERT INTO drafts (
+            draft_order, uuid, patient_name, pid, contact, referred_by, referring_hospital, staff_name,
+            selected_services_json, discount, total, payment_method, amount_paid, balance, payment_status,
+            split_payments_json, last_saved, billing_step, branch_id, sync_status, created_at, updated_at,
+            last_synced_at, record_hash
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(row.draft_order, row.uuid, row.patient_name, row.pid, row.contact, row.referred_by, row.referring_hospital,
+          row.staff_name, row.selected_services_json, row.discount, row.total, row.payment_method, row.amount_paid,
+          row.balance, row.payment_status, row.split_payments_json, row.last_saved, row.billing_step, row.branch_id,
+          row.sync_status, row.created_at, row.updated_at, row.last_synced_at, row.record_hash);
+      }
+      logDraft(created ? 'DRAFT_CREATED' : 'DRAFT_UPDATED', `uuid=${row.uuid}`);
+      enqueueSyncJob(d, 'drafts', row.uuid, created ? 'CREATE' : 'UPDATE', buildPayloadFromRow('drafts', row), now);
+      appendAuditRow(d, {
+        action: created ? 'CREATE_DRAFT' : 'UPDATE_DRAFT',
+        details: `${created ? 'Created' : 'Updated'} billing draft for ${row.patient_name}`
+      }, currentUser, now);
+      logDraft('AUDIT_AND_SYNC_QUEUED', `uuid=${row.uuid}`);
+      savedDraft = mapDraftRow(row);
+    });
+
+    try {
+      tx();
+      logDraft('COMMIT', `created=${created}`);
+      return { success: true, created, draft: savedDraft, savedAt: savedDraft.lastSaved };
+    } catch (error) {
+      return { success: false, error: error.message };
+    }
+  }
+
+  function deleteDraft(payload = {}) {
+    ensureInitialized();
+    if (!Database) return { success: false, error: 'SQLite storage is unavailable.' };
+    const currentUser = payload.currentUser || {};
+    const syncId = isUuid(payload.id || payload.syncId) ? String(payload.id || payload.syncId) : null;
+    const pid = payload.pid == null ? null : String(payload.pid);
+    if (!syncId && pid == null) return { success: false, error: 'Draft id is required.' };
+
+    const d = openDb();
+    const now = nowIso();
+    let deletedIds = [];
+    const tx = d.transaction(() => {
+      logDraft('TRANSACTION_BEGIN', 'operation=delete');
+      const rows = syncId
+        ? d.prepare('SELECT * FROM drafts WHERE uuid = ?').all(syncId)
+        : d.prepare('SELECT * FROM drafts WHERE pid = ?').all(pid);
+      if (!rows.length) throw new Error('Draft not found.');
+      rows.forEach((row) => enqueueDelete(d, 'drafts', {
+        entityId: row.uuid,
+        branchId: row.branch_id,
+        recordHash: row.record_hash
+      }, now));
+      if (syncId) d.prepare('DELETE FROM drafts WHERE uuid = ?').run(syncId);
+      else d.prepare('DELETE FROM drafts WHERE pid = ?').run(pid);
+      deletedIds = rows.map((row) => row.uuid);
+      appendAuditRow(d, {
+        action: 'DELETE_DRAFT',
+        details: `Deleted billing draft for ${rows[0].patient_name || 'Unknown Patient'}`
+      }, currentUser, now);
+      logDraft('DRAFT_DELETED', `count=${rows.length}`);
+    });
+
+    try {
+      tx();
+      logDraft('COMMIT', `operation=delete count=${deletedIds.length}`);
+      return { success: true, deletedIds };
+    } catch (error) {
+      return { success: false, error: error.message };
+    }
+  }
+
   function updateRecordOrder(payload = {}) {
     ensureInitialized();
     if (!Database) return { success: false, error: 'SQLite storage is unavailable.' };
@@ -3920,6 +4085,8 @@ function createStorage({ userDataPath, legacyFilePath }) {
     deleteRecordOrder,
     createUserAccount,
     createBilling,
+    upsertDraft,
+    deleteDraft,
     isUnsafePartialSavePayload,
     loadAnalysisData,
     loadAnalysisDataAsync,

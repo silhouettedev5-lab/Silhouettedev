@@ -15,6 +15,9 @@ contextBridge.exposeInMainWorld("electronAPI", {
   loadAnalysisData: () => ipcRenderer.invoke("load-analysis-data"),
   createUserAccount: (payload) => ipcRenderer.invoke("create-user-account", payload || {}),
   createBilling: (payload) => ipcRenderer.invoke("create-billing", payload || {}),
+  createDraft: (payload) => ipcRenderer.invoke("create-draft", payload || {}),
+  updateDraft: (payload) => ipcRenderer.invoke("update-draft", payload || {}),
+  deleteDraft: (payload) => ipcRenderer.invoke("delete-draft", payload || {}),
   saveData: (data) => ipcRenderer.invoke("save-data", data),  // FIXED
   // Synchronous save (blocks until main confirms write)
   saveDataSync: (data) => {

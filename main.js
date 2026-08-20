@@ -29,6 +29,12 @@ function logBilling(label, details = "") {
   console.log(`[BILLING] ${label}: ${perfElapsed()}ms${suffix}`);
 }
 
+function logDraft(label, details = "") {
+  if (!performanceDebugEnabled) return;
+  const suffix = details ? ` ${details}` : "";
+  console.log(`[DRAFT] ${label}: ${perfElapsed()}ms${suffix}`);
+}
+
 logPerf("Main process loaded");
 
 app.disableHardwareAcceleration();
@@ -53,7 +59,7 @@ function createWindow() {
     logPerf("BrowserWindow created");
 
     mainWindow.webContents.on("console-message", (event, level, message, line, sourceId) => {
-      if (performanceDebugEnabled && (/^\[(PERF|BILLING)\]/).test(String(message || ""))) {
+      if (performanceDebugEnabled && (/^\[(PERF|BILLING|DRAFT)\]/).test(String(message || ""))) {
         console.log(message);
       }
     });
@@ -551,6 +557,27 @@ function createBillingInWorker(payload) {
     });
   });
 }
+
+function runDraftMutationInWorker(type, payload) {
+  return new Promise((resolve, reject) => {
+    const worker = getSaveWorker();
+    const id = ++saveWorkerRequestId;
+    saveWorkerCallbacks.set(id, { resolve, reject });
+    worker.send({
+      type,
+      id,
+      payload: payload || {},
+      paths: {
+        userDataPath: app.getPath("userData"),
+        legacyFilePath: getLegacyFilePath()
+      }
+    }, (error) => {
+      if (!error) return;
+      saveWorkerCallbacks.delete(id);
+      reject(error);
+    });
+  });
+}
 function saveDataInWorker(data, reason) {
   return new Promise((resolve, reject) => {
     const worker = getSaveWorker();
@@ -821,6 +848,22 @@ ipcMain.handle("create-billing", async (event, payload) => {
     return { success: false, error: error.message };
   }
 });
+
+async function handleDraftMutation(type, payload) {
+  try {
+    logDraft("IPC_SENT", `operation=${type}`);
+    const result = await runDraftMutationInWorker(type, payload || {});
+    logDraft("IPC_RESPONSE", `operation=${type} success=${result && result.success !== false}`);
+    return result || { success: false, error: "Draft operation did not return a result." };
+  } catch (error) {
+    console.error(`[DRAFT] ${type} worker failed:`, error);
+    return { success: false, error: error.message };
+  }
+}
+
+ipcMain.handle("create-draft", async (event, payload) => handleDraftMutation("create-draft", payload));
+ipcMain.handle("update-draft", async (event, payload) => handleDraftMutation("update-draft", payload));
+ipcMain.handle("delete-draft", async (event, payload) => handleDraftMutation("delete-draft", payload));
 
 function startupDataSummary(data = {}) {
   const counts = {

@@ -24,6 +24,7 @@ const {
 } = require("./billingLogic");
 const { buildReceiptHTML } = require("./receiptTemplate");
 const { loadBillingData, saveBillingData, createBilling } = require("./storageClient");
+const { createDraft, updateDraft, deleteDraft: deleteDraftInStorage } = require("../drafts/storageClient");
 const { AssemblyLoader } = require("../shared/CardComponents");
 
 const h = React.createElement;
@@ -554,10 +555,12 @@ function BillingModule({ currentUser, electronAPI, initialData, onComplete, onNa
   const [draftButtonHidden, setDraftButtonHidden] = React.useState(false);
   const [isSubmitting, setIsSubmitting] = React.useState(false);
   const [submitError, setSubmitError] = React.useState("");
+  const [draftError, setDraftError] = React.useState("");
   const successTimerRef = React.useRef(null);
   const saveTimerRef = React.useRef(null);
   const workflowTimerRef = React.useRef(null);
   const submitInFlightRef = React.useRef(false);
+  const draftMutationRef = React.useRef(new Set());
 
   React.useEffect(() => {
     if (initialData) return;
@@ -623,26 +626,56 @@ function BillingModule({ currentUser, electronAPI, initialData, onComplete, onNa
     return Boolean(shaped.patientName || shaped.pid || shaped.contact || shaped.selectedServices.length || shaped.total || shaped.discount || step > 1);
   }
 
-  function saveCurrentDraft(targetStep = step) {
+  async function saveCurrentDraft(targetStep = step) {
     if (!data) return null;
     const result = saveDraftToList(data.drafts, billingData, targetStep);
     if (!result.saved) return null;
-    const next = { ...data, drafts: result.drafts };
-    setData(next);
-    notifyDataUpdated(next);
-    deferSave(next, "draft");
-    if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("silhouette-drafts-updated", { detail: { count: next.drafts.length } }));
-    return result.draft;
+    const key = String(result.draft.syncId || result.draft.pid || result.draft.patientName);
+    if (draftMutationRef.current.has(key)) return null;
+    draftMutationRef.current.add(key);
+    setDraftError("");
+    logBilling("DRAFT_SAVE_REQUESTED", `key=${key}`);
+    try {
+      const operation = result.draft.syncId ? updateDraft : createDraft;
+      const saved = await operation({ draft: result.draft, currentUser }, electronAPI);
+      if (!saved || saved.success === false) throw new Error(saved && saved.error ? saved.error : "Unable to save draft.");
+      const committedDraft = saved.draft || result.draft;
+      setData((previous) => previous ? {
+        ...previous,
+        drafts: [...(previous.drafts || []).filter((item) => item.syncId !== committedDraft.syncId && item.pid !== committedDraft.pid), committedDraft]
+      } : previous);
+      notifyDataUpdated({ ...data, drafts: [...(data.drafts || []).filter((item) => item.syncId !== committedDraft.syncId && item.pid !== committedDraft.pid), committedDraft] });
+      if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("silhouette-drafts-updated", { detail: { count: result.drafts.length } }));
+      logBilling("DRAFT_SAVE_COMMITTED", `key=${committedDraft.syncId || committedDraft.pid}`);
+      return committedDraft;
+    } catch (error) {
+      setDraftError(error && error.message ? error.message : "Unable to save draft.");
+      return null;
+    } finally {
+      draftMutationRef.current.delete(key);
+    }
   }
 
-  function removeDraft(draft) {
+  async function removeDraft(draft) {
     if (!data) return;
-    const nextDrafts = (data.drafts || []).filter((item) => item.pid !== draft.pid);
-    const next = { ...data, drafts: nextDrafts };
-    setData(next);
-    notifyDataUpdated(next);
-    deferSave(next, "delete draft");
-    if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("silhouette-drafts-updated", { detail: { count: nextDrafts.length } }));
+    const key = String(draft.syncId || draft.pid || draft.patientName);
+    if (draftMutationRef.current.has(key)) return;
+    draftMutationRef.current.add(key);
+    setDraftError("");
+    try {
+      const deleted = await deleteDraftInStorage({ id: draft.syncId, pid: draft.pid, currentUser }, electronAPI);
+      if (!deleted || deleted.success === false) throw new Error(deleted && deleted.error ? deleted.error : "Unable to delete draft.");
+      const deletedIds = new Set(deleted.deletedIds || []);
+      setData((previous) => previous ? {
+        ...previous,
+        drafts: (previous.drafts || []).filter((item) => deletedIds.size ? !deletedIds.has(item.syncId) : item.pid !== draft.pid)
+      } : previous);
+      if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("silhouette-drafts-updated", { detail: { count: Math.max(0, (data.drafts || []).length - Math.max(1, deletedIds.size)) } }));
+    } catch (error) {
+      setDraftError(error && error.message ? error.message : "Unable to delete draft.");
+    } finally {
+      draftMutationRef.current.delete(key);
+    }
   }
 
   function continueDraft(draft) {
@@ -651,9 +684,9 @@ function BillingModule({ currentUser, electronAPI, initialData, onComplete, onNa
     setDraftModalOpen(false);
   }
 
-  function completePendingNavigation(saveFirst) {
+  async function completePendingNavigation(saveFirst) {
     const pendingPath = leavePrompt && leavePrompt.to;
-    if (saveFirst) saveCurrentDraft(step);
+    if (saveFirst && !await saveCurrentDraft(step)) return;
     clearWorkflowState();
     resetWorkflow();
     setLeavePrompt(null);
@@ -703,18 +736,6 @@ function BillingModule({ currentUser, electronAPI, initialData, onComplete, onNa
       frame.contentWindow.print();
     }
     finishCompletedBilling();
-  }
-
-  function saveDraft(nextStep) {
-    setData((previous) => {
-      if (!previous) return previous;
-      const result = saveDraftToList(previous.drafts, billingData, nextStep);
-      if (!result.saved) return previous;
-      const next = { ...previous, drafts: result.drafts };
-      deferSave(next, "draft");
-      if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("silhouette-drafts-updated", { detail: { count: next.drafts.length } }));
-      return next;
-    });
   }
 
   async function saveQuickPR(form) {
@@ -792,6 +813,7 @@ function BillingModule({ currentUser, electronAPI, initialData, onComplete, onNa
       h(DuplicateWarning, { warning: duplicateWarning, onConfirm: () => { setDuplicateOverrideConfirmed(true); setDuplicateWarning(null); submitBilling(true); }, onCancel: () => setDuplicateWarning(null) }),
       h(ReceiptPreview, { order: receiptOrder, companyProfile: data.companyProfile, inventory: data.inventory, onPrint: printReceiptAndFinish, onCancel: finishCompletedBilling }),
       h(BillingSuccessPopup, { visible: successVisible }),
+      draftError ? h("div", { className: "module-error", role: "alert" }, draftError) : null,
       referralModal ? h(ReferralQuickAddModal, { type: referralModal, billingData, onClose: () => setReferralModal(null), onSave: referralModal === "pr" ? saveQuickPR : saveQuickHospital }) : null,
       leavePrompt ? h(BillingLeavePrompt, { patientName: billingData.patientName, onDiscard: () => completePendingNavigation(false), onSaveDraft: () => completePendingNavigation(true), onStay: () => setLeavePrompt(null) }) : null,
       draftModalOpen ? h(DraftLoadModal, { drafts: data.drafts || [], onContinue: continueDraft, onDelete: removeDraft, onClose: () => setDraftModalOpen(false) }) : null,

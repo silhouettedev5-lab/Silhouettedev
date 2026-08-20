@@ -1468,6 +1468,7 @@ function App({ initialPath, electronAPI, initialUser, initialData, startupDataPr
     }
     if (route.module === "drafts") {
       return h(RouteModule, {
+        currentUser,
         electronAPI: electronAPI || window.electronAPI,
         initialData: routeInitialData,
         onNavigate: navigate
