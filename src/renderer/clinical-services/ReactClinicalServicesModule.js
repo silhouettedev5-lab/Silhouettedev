@@ -50,7 +50,7 @@ const {
   updateClinicalSpecialist,
   updateSpecialistService
 } = require("./clinicalLogic");
-const { deleteClinicalBillingRecord, loadClinicalServicesData, saveClinicalServicesData } = require("./storageClient");
+const { deleteClinicalBillingRecord, loadClinicalServicesData, mutateClinicalServices } = require("./storageClient");
 
 const h = React.createElement;
 const WORKFLOW_PREFIX = "silhouette.clinicalServices.workflow";
@@ -130,9 +130,9 @@ function SpecialistFormModal({ onSave, onClose }) {
   const [form, setForm] = React.useState({ name: "", status: "Active" });
   const [error, setError] = React.useState("");
 
-  function submit(event) {
+  async function submit(event) {
     event.preventDefault();
-    const result = onSave(form);
+    const result = await onSave(form);
     if (result && result.ok === false) {
       setError(result.error || "Unable to save specialist.");
       return;
@@ -162,16 +162,19 @@ function SpecialistFormModal({ onSave, onClose }) {
   ));
 }
 
-function SpecialistManagement({ data, specialists, onOpen, onDataChange }) {
+function SpecialistManagement({ data, specialists, onOpen, onCommit }) {
   const [modalOpen, setModalOpen] = React.useState(false);
 
-  function saveSpecialist(form) {
+  async function saveSpecialist(form) {
     const result = createClinicalSpecialist(data, form);
-    if (result.ok) onDataChange(result.data);
+    if (result.ok) {
+      const committed = await onCommit('create-specialist', { specialist: result.specialist }, result.data);
+      if (!committed.success) return { ok: false, error: committed.error };
+    }
     return result;
   }
 
-  function deleteSpecialist(specialist) {
+  async function deleteSpecialist(specialist) {
     const recordCount = (data.records || []).filter((record) => record.specialistId === specialist.id).length;
     const draftCount = (data.drafts || []).filter((draft) => draft.specialistId === specialist.id).length;
     const confirmed = typeof window === "undefined"
@@ -179,7 +182,7 @@ function SpecialistManagement({ data, specialists, onOpen, onDataChange }) {
       : window.confirm(`Delete ${specialist.name}? This will remove this specialist, ${recordCount} clinical record${recordCount === 1 ? "" : "s"}, and ${draftCount} draft${draftCount === 1 ? "" : "s"} from Clinical Services.`);
     if (!confirmed) return;
     const result = deleteClinicalSpecialist(data, specialist.id);
-    if (result.ok) onDataChange(result.data);
+    if (result.ok) await onCommit('delete-specialist', { id: specialist.id, specialist: { id: specialist.id } }, result.data);
   }
 
   return h("section", { className: "react-module clinical-services-module" },
@@ -478,7 +481,7 @@ function ClinicalReceiptPreviewModal({ order, companyProfile, inventory, onClose
   ));
 }
 
-function ClinicalBilling({ data, specialist, currentUser, electronAPI, onDataChange }) {
+function ClinicalBilling({ data, specialist, currentUser, onCommit }) {
   const restored = React.useMemo(() => readWorkflowState(specialist.id, currentUser), [specialist.id]);
   const initialBilling = React.useMemo(() => ({
     ...createDefaultBillingData(currentUser),
@@ -494,7 +497,6 @@ function ClinicalBilling({ data, specialist, currentUser, electronAPI, onDataCha
   const [receiptOrder, setReceiptOrder] = React.useState(null);
   const [successVisible, setSuccessVisible] = React.useState(false);
   const [draftModalOpen, setDraftModalOpen] = React.useState(false);
-  const saveTimerRef = React.useRef(null);
   const successTimerRef = React.useRef(null);
   const workflowTimerRef = React.useRef(null);
   const records = getSpecialistRecords(data, specialist.id);
@@ -512,18 +514,9 @@ function ClinicalBilling({ data, specialist, currentUser, electronAPI, onDataCha
   }, [step, vipMode, billingData, specialist.id]);
 
   React.useEffect(() => () => {
-    if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
     if (successTimerRef.current) window.clearTimeout(successTimerRef.current);
     if (workflowTimerRef.current) window.clearTimeout(workflowTimerRef.current);
   }, []);
-
-  function persist(nextData) {
-    onDataChange(nextData);
-    if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
-    saveTimerRef.current = window.setTimeout(() => {
-      saveClinicalServicesData(nextData, electronAPI).catch((error) => console.error("[CLINICAL] Save failed:", error));
-    }, 20);
-  }
 
   function patchBillingData(patch) {
     setBillingData((previous) => ensureBillingDataShape({ ...previous, ...patch }, currentUser));
@@ -536,10 +529,11 @@ function ClinicalBilling({ data, specialist, currentUser, electronAPI, onDataCha
     setStep(1);
   }
 
-  function saveCurrentDraft(targetStep = step) {
+  async function saveCurrentDraft(targetStep = step) {
     const result = saveClinicalDraftToList(data.drafts, specialist.id, billingData, targetStep);
     if (!result.saved) return null;
-    persist({ ...data, drafts: result.drafts });
+    const committed = await onCommit('upsert-draft', { draft: result.draft }, { ...data, drafts: result.drafts });
+    if (!committed.success) return null;
     return result.draft;
   }
 
@@ -549,8 +543,8 @@ function ClinicalBilling({ data, specialist, currentUser, electronAPI, onDataCha
     setDraftModalOpen(false);
   }
 
-  function deleteDraft(draft) {
-    persist({ ...data, drafts: removeClinicalDraftByPid(data.drafts, specialist.id, draft.pid) });
+  async function deleteDraft(draft) {
+    return onCommit('delete-draft', { id: draft.id, draft: { id: draft.id } }, { ...data, drafts: removeClinicalDraftByPid(data.drafts, specialist.id, draft.pid) });
   }
 
   function finishCompletedBilling() {
@@ -582,7 +576,8 @@ function ClinicalBilling({ data, specialist, currentUser, electronAPI, onDataCha
     }
     if (!prepared.ok) throw new Error(prepared.validation.message);
     const order = buildClinicalOrderFromBilling({ billingData, specialist, records });
-    persist(appendClinicalRecordAndRemoveDraft(data, order));
+    const committed = await onCommit('create-record', { record: order, removeDraftPid: order.pid }, appendClinicalRecordAndRemoveDraft(data, order));
+    if (!committed.success) throw new Error(committed.error || "Unable to save Clinical Services billing.");
     setReceiptOrder(order);
     setDuplicateOverrideConfirmed(false);
     clearWorkflowState(specialist.id);
@@ -819,7 +814,7 @@ function ServiceFormModal({ service, onSave, onClose }) {
   const [error, setError] = React.useState("");
   const editing = Boolean(service);
 
-  function submit(event) {
+  async function submit(event) {
     event.preventDefault();
     const name = String(form.name || "").trim();
     const price = Number(form.price);
@@ -835,7 +830,7 @@ function ServiceFormModal({ service, onSave, onClose }) {
       setError("Doctor commission cannot be negative.");
       return;
     }
-    const result = onSave({ name, category: form.category || "Clinical Services", price, commissionRule: buildCommissionRuleFromForm(form) });
+    const result = await onSave({ name, category: form.category || "Clinical Services", price, commissionRule: buildCommissionRuleFromForm(form) });
     if (result && result.ok === false) {
       setError(result.error || "Unable to save service.");
       return;
@@ -884,7 +879,7 @@ function ServiceFormModal({ service, onSave, onClose }) {
     )
   ));
 }
-function SpecialistServicesManager({ data, specialist, onPersist }) {
+function SpecialistServicesManager({ data, specialist, onCommit }) {
   const [serviceModal, setServiceModal] = React.useState(null);
   const [profileForm, setProfileForm] = React.useState({ name: specialist.name || "", status: specialist.status || "Active" });
   const services = Array.isArray(specialist.services) ? specialist.services : [];
@@ -893,29 +888,32 @@ function SpecialistServicesManager({ data, specialist, onPersist }) {
     setProfileForm({ name: specialist.name || "", status: specialist.status || "Active" });
   }, [specialist.id, specialist.name, specialist.status]);
 
-  function persistResult(result) {
-    if (result && result.ok) onPersist(result.data);
+  async function persistResult(result) {
+    if (result && result.ok) {
+      const committed = await onCommit('update-specialist', { specialist: result.specialist || getSpecialist(result.data, specialist.id) }, result.data);
+      if (!committed.success) return { ok: false, error: committed.error };
+    }
     return result;
   }
 
-  function saveProfile(event) {
+  async function saveProfile(event) {
     event.preventDefault();
     const name = String(profileForm.name || "").trim();
     if (!name) return;
-    persistResult(updateClinicalSpecialist(data, specialist.id, { name, status: profileForm.status || "Active" }));
+    return persistResult(updateClinicalSpecialist(data, specialist.id, { name, status: profileForm.status || "Active" }));
   }
 
-  function saveService(form) {
+  async function saveService(form) {
     if (serviceModal && serviceModal.service) {
       return persistResult(updateSpecialistService(data, specialist.id, serviceModal.service.id, form));
     }
     return persistResult(addSpecialistService(data, specialist.id, form));
   }
 
-  function deleteService(service) {
+  async function deleteService(service) {
     const confirmed = typeof window === "undefined" ? true : window.confirm(`Delete ${service.name}? Existing billing records will remain unchanged.`);
     if (!confirmed) return;
-    persistResult(deleteSpecialistService(data, specialist.id, service.id));
+    return persistResult(deleteSpecialistService(data, specialist.id, service.id));
   }
 
   return h("section", { className: "module-panel clinical-services-config" },
@@ -954,7 +952,7 @@ function SpecialistServicesManager({ data, specialist, onPersist }) {
   );
 }
 
-function SpecialistWorkspace({ data, specialistId, currentUser, electronAPI, onBack, onDataChange, onPersist }) {
+function SpecialistWorkspace({ data, specialistId, currentUser, electronAPI, onBack, onDataChange, onCommit }) {
   const [tab, setTab] = React.useState("dashboard");
   const [deleteTarget, setDeleteTarget] = React.useState(null);
   const [deleteError, setDeleteError] = React.useState("");
@@ -977,8 +975,7 @@ function SpecialistWorkspace({ data, specialistId, currentUser, electronAPI, onB
       ...data,
       records: (data.records || []).map((record) => String(record.id) === String(nextRecord.id) ? nextRecord : record)
     });
-    onDataChange(nextData);
-    await saveClinicalServicesData(nextData, electronAPI);
+    return onCommit('update-record', { record: nextRecord }, nextData);
   }
 
   function requestDeleteRecord(recordId) {
@@ -1016,8 +1013,8 @@ function SpecialistWorkspace({ data, specialistId, currentUser, electronAPI, onB
       ["dashboard", "billing", "services", "reports", "analytics"].map((item) => h("button", { key: item, type: "button", className: tab === item ? "active" : "", onClick: () => setTab(item) }, item.charAt(0).toUpperCase() + item.slice(1)))
     ),
     tab === "dashboard" ? h(SpecialistDashboard, { specialist, records }) : null,
-    tab === "billing" ? h(ClinicalBilling, { data, specialist, currentUser, electronAPI, onDataChange }) : null,
-    tab === "services" ? h(SpecialistServicesManager, { data, specialist, onPersist }) : null,
+    tab === "billing" ? h(ClinicalBilling, { data, specialist, currentUser, onCommit }) : null,
+    tab === "services" ? h(SpecialistServicesManager, { data, specialist, onCommit }) : null,
     tab === "reports" ? h(ClinicalReports, {
       records,
       specialist,
@@ -1086,19 +1083,24 @@ function ReactClinicalServicesModule({ currentUser, electronAPI, initialData }) 
     }
   }
 
-  function persistClinicalData(nextData) {
-    const shaped = ensureClinicalDataShape(nextData);
-    updateClinicalData(shaped);
-    saveClinicalServicesData(shaped, electronAPI).catch((err) => {
-      setError(err.message || "Unable to save Clinical Services.");
-    });
+  async function commitClinicalMutation(operation, payload, nextData) {
+    setError(null);
+    try {
+      await mutateClinicalServices(operation, { ...(payload || {}), currentUser }, electronAPI);
+      updateClinicalData(nextData);
+      return { success: true };
+    } catch (err) {
+      const message = err.message || "Unable to save Clinical Services.";
+      setError(message);
+      return { success: false, error: message };
+    }
   }
 
   if (loading && !data) return h(AssemblyLoader, { className: "react-module", panels: 6 });
   if (error && !data) return h("section", { className: "react-placeholder-view" }, h("h2", null, "Clinical Services"), h("p", null, error), h("button", { type: "button", className: "react-secondary-button", onClick: load }, "Retry"));
 
   const shaped = ensureClinicalDataShape(data || {});
-  if (!activeSpecialistId) return h(SpecialistManagement, { data: shaped, specialists: shaped.specialists, onOpen: setActiveSpecialistId, onDataChange: persistClinicalData });
+  if (!activeSpecialistId) return h(SpecialistManagement, { data: shaped, specialists: shaped.specialists, onOpen: setActiveSpecialistId, onCommit: commitClinicalMutation });
   return h(SpecialistWorkspace, {
     data: shaped,
     specialistId: activeSpecialistId,
@@ -1106,7 +1108,7 @@ function ReactClinicalServicesModule({ currentUser, electronAPI, initialData }) 
     electronAPI,
     onBack: () => setActiveSpecialistId(null),
     onDataChange: updateClinicalData,
-    onPersist: persistClinicalData
+    onCommit: commitClinicalMutation
   });
 }
 

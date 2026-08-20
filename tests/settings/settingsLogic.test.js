@@ -19,7 +19,7 @@ const {
   validateUser
 } = require("../../src/renderer/settings/settingsLogic");
 const { ReactSettingsModule } = require("../../src/renderer/settings/ReactSettingsModule");
-const { loadSettingsData, saveSettingsData } = require("../../src/renderer/settings/storageClient");
+const { loadSettingsData } = require("../../src/renderer/settings/storageClient");
 
 const users = [
   { username: "admin", password: "admin123", fullName: "Admin User", role: "Admin" },
@@ -77,18 +77,13 @@ test("settings summary, permissions, empty state, audit, and storage adapter are
 
   const calls = [];
   const api = {
-    async loadData() {
-      calls.push("loadData");
+    async loadModuleData(moduleName) {
+      calls.push(["loadModuleData", moduleName]);
       return { users, prList: [], inventory: [], orders: [], auditLog: [], drafts: [], companyProfile: profile };
-    },
-    async saveData(data) {
-      calls.push(["saveData", data.users.length]);
-      return { ok: true };
     }
   };
   const data = await loadSettingsData(api);
-  await saveSettingsData(data, api);
-  assert.deepEqual(calls, ["loadData", ["saveData", 2]]);
+  assert.deepEqual(calls, [["loadModuleData", "settings"]]);
 });
 
 test("React Settings route renders", () => {

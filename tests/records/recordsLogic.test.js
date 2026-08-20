@@ -21,7 +21,7 @@ const {
   sortOrders
 } = require("../../src/renderer/records/recordsLogic");
 const { buildReceiptHTML } = require("../../src/renderer/billing/receiptTemplate");
-const { loadRecordsData, saveRecordsData } = require("../../src/renderer/records/storageClient");
+const { loadRecordsData } = require("../../src/renderer/records/storageClient");
 const { ReactRecordsModule } = require("../../src/renderer/records/ReactRecordsModule");
 
 const orders = [
@@ -153,9 +153,8 @@ test("delete workflow permanently removes records only for Admin or Staff", () =
 
   const allowed = prepareDeleteRecord(orders, "a", { fullName: "Front Desk", role: "Staff" });
   assert.equal(allowed.ok, true);
-  assert.equal(allowed.nextOrders.length, 2);
-  assert.equal(allowed.nextOrders.find((order) => order.id === "a"), undefined);
-  assert.match(allowed.audit.details, /deleted record P1001/);
+  assert.equal(allowed.record.id, "a");
+  assert.match(allowed.audit.details, /id=a/);
 });
 
 test("empty state handling returns zero summaries and empty filters", () => {
@@ -171,19 +170,17 @@ test("empty state handling returns zero summaries and empty filters", () => {
   });
 });
 
-test("CSV export and storage adapter preserve full data shape", async () => {
+test("CSV export and records-page storage adapter preserve the page shape", async () => {
   const csv = buildExportCsv([orders[0]]);
   assert.match(csv, /Patient Name,PID,Services/);
   assert.match(csv, /Ada Patient/);
 
   const api = {
-    loadData: async () => ({ orders, inventory: [], users: [], prList: [], drafts: [], auditLog: [], companyProfile: {} }),
-    saveData: async (data) => ({ success: true, orders: data.orders.length })
+    loadRecordsPage: async () => ({ orders, inventory: [], users: [], prList: [], drafts: [], auditLog: [], companyProfile: {}, recordsPage: true, page: 0, pageSize: 50, total: orders.length, totalPages: 1 })
   };
   const loaded = await loadRecordsData(api);
-  const saved = await saveRecordsData(loaded, api);
   assert.equal(loaded.orders.length, 3);
-  assert.equal(saved.orders, 3);
+  assert.equal(loaded.total, 3);
 });
 
 test("replaceOrder and audit append mirror saveData workflow state changes", () => {

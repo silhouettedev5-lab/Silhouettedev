@@ -6,7 +6,7 @@ const { createClinicalSpecialist, ensureClinicalDataShape } = require("../../src
 const {
   deleteClinicalBillingRecord,
   loadClinicalServicesData,
-  saveClinicalServicesData,
+  mutateClinicalServices,
   _private
 } = require("../../src/renderer/clinical-services/storageClient");
 
@@ -35,42 +35,31 @@ afterEach(() => {
   delete global.window;
 });
 
-test("saving Clinical Services writes a local refresh backup before Electron save resolves", async () => {
+test("Clinical Services sends one targeted mutation and never a full module snapshot", async () => {
   installLocalStorage();
-  const created = createClinicalSpecialist(ensureClinicalDataShape({}), { name: "Dr. Persist" });
-  let resolveSave;
+  let sent = null;
   const electronAPI = {
-    saveData: () => new Promise((resolve) => {
-      resolveSave = resolve;
-    })
+    mutateClinicalServices: async (payload) => { sent = payload; return { success: true }; },
+    saveData: () => { throw new Error("generic save must not be called"); }
   };
-
-  const savePromise = saveClinicalServicesData(created.data, electronAPI);
-  const localSnapshot = JSON.parse(window.localStorage.getItem(_private.LOCAL_STORAGE_KEY));
-
-  assert.equal(localSnapshot.specialists.some((specialist) => specialist.name === "Dr. Persist"), true);
-  resolveSave({ success: true });
-  assert.deepEqual(await savePromise, { success: true });
+  await mutateClinicalServices("create-specialist", { specialist: { id: "dr-persist", name: "Dr. Persist", status: "Active" } }, electronAPI);
+  assert.equal(sent.operation, "create-specialist");
+  assert.equal(sent.specialist.name, "Dr. Persist");
+  assert.equal(Object.hasOwn(sent, "records"), false);
 });
 
-test("loading Clinical Services restores locally backed up specialists when Electron data is stale", async () => {
+test("loading Clinical Services treats SQLite module data as authoritative and does not repair-save local cache", async () => {
   installLocalStorage();
   const created = createClinicalSpecialist(ensureClinicalDataShape({}), { name: "Dr. Refresh" });
   window.localStorage.setItem(_private.LOCAL_STORAGE_KEY, JSON.stringify(created.data));
-  let repairedPayload = null;
   const electronAPI = {
     loadModuleData: async () => ensureClinicalDataShape({}),
-    saveData: async (payload) => {
-      repairedPayload = payload;
-      return { success: true };
-    }
+    saveData: () => { throw new Error("generic repair must not run"); }
   };
 
   const loaded = await loadClinicalServicesData(electronAPI);
 
-  assert.equal(loaded.specialists.some((specialist) => specialist.name === "Dr. Refresh"), true);
-  assert.ok(repairedPayload);
-  assert.equal(repairedPayload.specialists.some((specialist) => specialist.name === "Dr. Refresh"), true);
+  assert.equal(loaded.specialists.some((specialist) => specialist.name === "Dr. Refresh"), false);
 });
 
 test("Clinical Services merge keeps deleted billing records from reappearing", async () => {
@@ -85,13 +74,12 @@ test("Clinical Services merge keeps deleted billing records from reappearing", a
   assert.equal(merged.auditLog.some((entry) => entry.billingId === "rec-1"), true);
 });
 
-test("deleteClinicalBillingRecord saves and reloads Clinical Services data", async () => {
+test("deleteClinicalBillingRecord commits one targeted delete with its audit entry", async () => {
   installLocalStorage();
   const data = ensureClinicalDataShape({ records: [{ id: "rec-2", specialistId: "dr-ngabae", specialistName: "Dr. Ngabae", patientName: "Delete Me", total: 10000, doctorCommission: 2500, companyProfit: 7500, receiptNumber: "CS-1", services: [{ name: "ECG", price: 10000 }] }] });
   let savedPayload = null;
   const electronAPI = {
-    loadModuleData: async () => savedPayload || data,
-    saveData: async (payload) => {
+    mutateClinicalServices: async (payload) => {
       savedPayload = payload;
       return { success: true };
     }
@@ -101,6 +89,7 @@ test("deleteClinicalBillingRecord saves and reloads Clinical Services data", asy
 
   assert.equal(result.success, true);
   assert.equal(result.data.records.length, 0);
-  assert.equal(savedPayload.deletedRecordIds.includes("rec-2"), true);
-  assert.equal(savedPayload.auditLog[0].reason, "Deleted Clinical Service Billing");
+  assert.equal(savedPayload.operation, "delete-record");
+  assert.equal(savedPayload.id, "rec-2");
+  assert.equal(savedPayload.auditEntry.reason, "Deleted Clinical Service Billing");
 });

@@ -18,7 +18,7 @@ const {
   validatePRContact
 } = require("../../src/renderer/pr-management/prLogic");
 const { ReactPRManagementModule } = require("../../src/renderer/pr-management/ReactPRManagementModule");
-const { loadPRData, savePRData } = require("../../src/renderer/pr-management/storageClient");
+const { loadPRData } = require("../../src/renderer/pr-management/storageClient");
 
 const prList = [
   { id: 1, name: "Dr Ada", phone: "0801", hospital: "City Hospital" },
@@ -79,18 +79,13 @@ test("permissions, audit append, storage adapter, and empty state are safe", asy
 
   const calls = [];
   const api = {
-    async loadData() {
-      calls.push("loadData");
+    async loadModuleData(moduleName) {
+      calls.push(["loadModuleData", moduleName]);
       return { users: [], prList, inventory: [], orders, auditLog: [], drafts: [], companyProfile: {} };
-    },
-    async saveData(data) {
-      calls.push(["saveData", data.prList.length]);
-      return { ok: true };
     }
   };
   const data = await loadPRData(api);
-  await savePRData(data, api);
-  assert.deepEqual(calls, ["loadData", ["saveData", 2]]);
+  assert.deepEqual(calls, [["loadModuleData", "pr-management"]]);
 });
 
 test("React PR Management route renders", () => {

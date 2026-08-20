@@ -23,7 +23,7 @@ const {
   updateSplitPaymentState
 } = require("./billingLogic");
 const { buildReceiptHTML } = require("./receiptTemplate");
-const { loadBillingData, saveBillingData, createBilling } = require("./storageClient");
+const { loadBillingData, createBilling } = require("./storageClient");
 const { createDraft, updateDraft, deleteDraft: deleteDraftInStorage } = require("../drafts/storageClient");
 const { AssemblyLoader } = require("../shared/CardComponents");
 
@@ -557,7 +557,6 @@ function BillingModule({ currentUser, electronAPI, initialData, onComplete, onNa
   const [submitError, setSubmitError] = React.useState("");
   const [draftError, setDraftError] = React.useState("");
   const successTimerRef = React.useRef(null);
-  const saveTimerRef = React.useRef(null);
   const workflowTimerRef = React.useRef(null);
   const submitInFlightRef = React.useRef(false);
   const draftMutationRef = React.useRef(new Set());
@@ -591,29 +590,8 @@ function BillingModule({ currentUser, electronAPI, initialData, onComplete, onNa
 
   React.useEffect(() => () => {
     if (successTimerRef.current) window.clearTimeout(successTimerRef.current);
-    if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
     if (workflowTimerRef.current) window.clearTimeout(workflowTimerRef.current);
   }, []);
-
-  function deferSave(nextData, label = "billing") {
-    if (!nextData) return;
-    if (typeof window !== "undefined") {
-      window.SilhouetteReactData = nextData;
-      window.dispatchEvent(new CustomEvent("silhouette-data-updated", { detail: { data: nextData, source: label } }));
-    }
-    if (typeof window === "undefined") {
-      Promise.resolve(saveBillingData(nextData, electronAPI)).catch((error) => console.error(`[BILLING] Background ${label} save failed:`, error));
-      return;
-    }
-    if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
-    saveTimerRef.current = window.setTimeout(() => {
-      saveTimerRef.current = null;
-      Promise.resolve(saveBillingData(nextData, electronAPI)).catch((error) => {
-        console.error(`[BILLING] Background ${label} save failed:`, error);
-      });
-    }, 20);
-  }
-
 
   function notifyDataUpdated(nextData) {
     if (typeof window !== "undefined") {
@@ -742,22 +720,37 @@ function BillingModule({ currentUser, electronAPI, initialData, onComplete, onNa
     const name = String(form.name || "").trim();
     if (!name || !data) return;
     const result = resolvePrSelection(data.prList, { ...billingData, referringHospital: form.hospital || billingData.referringHospital }, name, form.phone);
+    if (result.createdPr) {
+      const api = electronAPI || (typeof window !== "undefined" && window.electronAPI);
+      const saved = await api.mutateEntity({
+        entity: "pr", operation: "create", item: result.createdPr, id: result.createdPr.id, currentUser,
+        audit: { action: "CREATE_PR", details: `Created PR contact: ${result.createdPr.name}` }
+      });
+      if (!saved || saved.success === false) throw new Error((saved && saved.error) || "Unable to save PR contact.");
+    }
     const nextData = { ...data, prList: result.prList };
     setData(nextData);
     setBillingData(result.billingData);
     setReferralModal(null);
-    deferSave(nextData, "quick PR");
   }
 
   async function saveQuickHospital(form) {
     const hospital = String(form.name || "").trim();
     if (!hospital || !data) return;
+    const selectedPr = (data.prList || []).find((pr) => pr.name === billingData.referredBy);
+    if (selectedPr) {
+      const api = electronAPI || (typeof window !== "undefined" && window.electronAPI);
+      const saved = await api.mutateEntity({
+        entity: "pr", operation: "update", id: selectedPr.id, item: { ...selectedPr, hospital }, currentUser,
+        audit: { action: "ASSIGN_PR_HOSPITAL", details: `Updated PR hospital: ${selectedPr.name}` }
+      });
+      if (!saved || saved.success === false) throw new Error((saved && saved.error) || "Unable to update PR hospital.");
+    }
     const nextPrList = (data.prList || []).map((pr) => pr.name === billingData.referredBy ? { ...pr, hospital } : pr);
     const nextData = { ...data, prList: nextPrList };
     setData(nextData);
     setBillingData((previous) => ensureBillingDataShape({ ...previous, referringHospital: hospital }, currentUser));
     setReferralModal(null);
-    deferSave(nextData, "quick hospital");
   }
 
   async function submitBilling(forceDuplicateOverride = false) {

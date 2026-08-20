@@ -175,6 +175,11 @@ process.on("message", async (message) => {
       if (process.send) process.send({ type: "save-result", id: message.id, result: result || { success: false, error: "Mutation did not return a result." } });
       return;
     }
+    if (message.type === "mutate-clinical-services") {
+      const result = store.mutateClinicalServices(message.payload || {});
+      if (process.send) process.send({ type: "save-result", id: message.id, result: result || { success: false, error: "Clinical mutation did not return a result." } });
+      return;
+    }
     if (message.type === "delete-record-order") {
       const startedAt = Date.now();
       logRecordDelete("WORKER_RECEIVED", `id=${message.id}`);

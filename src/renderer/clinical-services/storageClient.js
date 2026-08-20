@@ -13,10 +13,6 @@ function getElectronAPI(electronAPI = globalThis.window && globalThis.window.ele
   return electronAPI || null;
 }
 
-function stableStringify(value) {
-  return JSON.stringify(value || {});
-}
-
 function readLocalClinicalData() {
   if (typeof window === "undefined" || !window.localStorage) return {};
   try {
@@ -96,28 +92,21 @@ async function loadClinicalServicesData(electronAPI) {
   const localData = readLocalClinicalData();
   if (api && typeof api.loadModuleData === "function") {
     const remoteData = await api.loadModuleData("clinical-services");
-    const merged = mergeClinicalServicesData(remoteData || {}, localData || {});
-    writeLocalClinicalData(merged);
-    if (typeof api.saveData === "function" && stableStringify(merged) !== stableStringify(ensureClinicalDataShape(remoteData || {}))) {
-      try {
-        await api.saveData(merged);
-      } catch (error) {
-        console.error("[CLINICAL] Unable to repair persisted Clinical Services data:", error);
-      }
-    }
-    return merged;
+    // SQLite is authoritative.  The old local-cache merge performed a full-module
+    // repair write on navigation; keep the cache as read-only fallback only.
+    const shaped = ensureClinicalDataShape(remoteData || {});
+    writeLocalClinicalData(shaped);
+    return shaped;
   }
   return ensureClinicalDataShape(localData);
 }
 
-async function saveClinicalServicesData(data, electronAPI) {
-  const shaped = ensureClinicalDataShape(data);
-  writeLocalClinicalData(shaped);
+async function mutateClinicalServices(operation, payload, electronAPI) {
   const api = getElectronAPI(electronAPI);
-  if (api && typeof api.saveData === "function") {
-    return api.saveData(shaped);
-  }
-  return { success: true };
+  if (!api || typeof api.mutateClinicalServices !== "function") throw new Error("Targeted Clinical Services persistence is unavailable.");
+  const result = await api.mutateClinicalServices({ operation, ...(payload || {}) });
+  if (!result || result.success === false) throw new Error((result && result.error) || "Clinical Services save did not commit.");
+  return result;
 }
 
 async function deleteClinicalBillingRecord(recordId, options = {}) {
@@ -126,12 +115,12 @@ async function deleteClinicalBillingRecord(recordId, options = {}) {
   if (!prepared.ok) {
     return { success: false, ok: false, error: prepared.error || "Unable to delete specialist billing record.", reason: prepared.reason, data: prepared.data };
   }
-  const saved = await saveClinicalServicesData(prepared.data, options.electronAPI);
-  if (saved && saved.success === false) {
-    return { success: false, ok: false, error: saved.error || "Unable to save Clinical Services deletion.", data: prepared.data };
+  try {
+    await mutateClinicalServices('delete-record', { id: String(prepared.record.id), record: { id: String(prepared.record.id) }, auditEntry: prepared.auditEntry }, options.electronAPI);
+  } catch (error) {
+    return { success: false, ok: false, error: error.message || "Unable to save Clinical Services deletion.", data };
   }
-  const reloaded = options.skipReload ? prepared.data : await loadClinicalServicesData(options.electronAPI);
-  const shaped = ensureClinicalDataShape(reloaded);
+  const shaped = ensureClinicalDataShape(prepared.data);
   return {
     success: true,
     ok: true,
@@ -146,7 +135,7 @@ async function deleteClinicalBillingRecord(recordId, options = {}) {
 module.exports = {
   deleteClinicalBillingRecord,
   loadClinicalServicesData,
-  saveClinicalServicesData,
+  mutateClinicalServices,
   _private: {
     LOCAL_STORAGE_KEY,
     mergeClinicalServicesData

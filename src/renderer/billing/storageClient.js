@@ -26,11 +26,6 @@ async function loadBillingData(electronAPI) {
   };
 }
 
-async function saveBillingData(data, electronAPI) {
-  const api = getElectronAPI(electronAPI);
-  return api.saveData(data);
-}
-
 async function createBilling(payload, electronAPI) {
   const api = getElectronAPI(electronAPI);
   if (typeof api.createBilling !== "function") {
@@ -41,6 +36,5 @@ async function createBilling(payload, electronAPI) {
 
 module.exports = {
   loadBillingData,
-  saveBillingData,
   createBilling
 };

@@ -22,7 +22,7 @@ const {
 } = require("../../src/renderer/inventory/inventoryLogic");
 const { ReactInventoryModule } = require("../../src/renderer/inventory/ReactInventoryModule");
 const { addServiceById, setVipOverride } = require("../../src/renderer/billing/billingLogic");
-const { loadInventoryData, saveInventoryData } = require("../../src/renderer/inventory/storageClient");
+const { loadInventoryData } = require("../../src/renderer/inventory/storageClient");
 
 const sampleInventory = [
   { id: 10, name: "Full Blood Count", category: "LAB", price: 10000 },
@@ -138,22 +138,17 @@ test("summary stats and empty states handle no records", () => {
   assert.equal(stats.dailyRevenue, 25000);
 });
 
-test("storage client uses electron adapter loadData and saveData only", async () => {
+test("storage client loads through the narrow module adapter when available", async () => {
   const calls = [];
   const api = {
-    async loadData() {
-      calls.push("loadData");
+    async loadModuleData(moduleName) {
+      calls.push(["loadModuleData", moduleName]);
       return { inventory: sampleInventory, orders: [], users: [], prList: [], drafts: [], auditLog: [], companyProfile: {} };
-    },
-    async saveData(data) {
-      calls.push(["saveData", data.inventory.length]);
-      return { ok: true };
     }
   };
   const data = await loadInventoryData(api);
   assert.equal(data.inventory.length, 3);
-  await saveInventoryData(data, api);
-  assert.deepEqual(calls, ["loadData", ["saveData", 3]]);
+  assert.deepEqual(calls, [["loadModuleData", "inventory"]]);
 });
 
 test("audit log append and role visibility preserve legacy permissions", () => {

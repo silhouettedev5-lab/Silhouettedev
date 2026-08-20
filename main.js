@@ -537,6 +537,16 @@ function mutateEntityInWorker(payload) {
   });
 }
 
+function mutateClinicalServicesInWorker(payload) {
+  return new Promise((resolve, reject) => {
+    const worker = getSaveWorker(); const id = ++saveWorkerRequestId;
+    saveWorkerCallbacks.set(id, { resolve, reject });
+    worker.send({ type: "mutate-clinical-services", id, payload: payload || {}, paths: { userDataPath: app.getPath("userData"), legacyFilePath: getLegacyFilePath() } }, (error) => {
+      if (!error) return; saveWorkerCallbacks.delete(id); reject(error);
+    });
+  });
+}
+
 function loadAnalysisDataInWorker() {
   return new Promise((resolve, reject) => {
     const worker = getSaveWorker();
@@ -878,6 +888,16 @@ ipcMain.handle("mutate-entity", async (event, payload) => {
     requestCloudSync(0);
     return result || { success: false, error: "Mutation did not return a result." };
   } catch (error) { return { success: false, error: error.message }; }
+});
+
+ipcMain.handle("mutate-clinical-services", async (event, payload) => {
+  try {
+    const result = await mutateClinicalServicesInWorker(payload || {});
+    return result || { success: false, error: "Clinical mutation did not return a result." };
+  } catch (error) {
+    console.error("[CLINICAL] Targeted mutation worker failed:", error);
+    return { success: false, error: error.message };
+  }
 });
 
 ipcMain.handle("load-analysis-data", async () => {

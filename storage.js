@@ -3734,6 +3734,10 @@ function createStorage({ userDataPath, legacyFilePath }) {
       user: { table: 'users', key: 'username', fields: ['username', 'password', 'role', 'fullName'], map: mapUserRow },
       profile: { table: 'company_profile', key: 'id', fields: ['name', 'address', 'email', 'contact', 'logo'], map: mapCompanyProfileRow }
     };
+    const forbiddenSnapshotKeys = ['appData', 'users', 'orders', 'inventory', 'prList', 'drafts', 'expenses', 'auditLog', 'specialists', 'records'];
+    if (!payload || typeof payload !== 'object' || !payload.item || typeof payload.item !== 'object' || Array.isArray(payload.item) || forbiddenSnapshotKeys.some((key) => Object.prototype.hasOwnProperty.call(payload, key))) {
+      return { success: false, error: 'Targeted mutation requires one item and cannot include an application snapshot.' };
+    }
     const config = configs[entity];
     if (!config || !['create', 'update', 'delete'].includes(operation)) return { success: false, error: 'Unsupported targeted mutation.' };
     if (entity !== 'profile' && !(currentUser.role === 'Admin' || (entity === 'inventory' && currentUser.role === 'Staff'))) {
@@ -3773,6 +3777,92 @@ function createStorage({ userDataPath, legacyFilePath }) {
     });
     try { tx(); return { success: true, item: resultItem, audit: auditRow }; }
     catch (error) { return { success: false, code: error.code || 'mutation-failed', error: error.message }; }
+  }
+
+  // Clinical Services predates the general entity tables, so its rows are kept in
+  // dedicated SQLite tables.  This is intentionally an allowlisted command, not a
+  // generic module-data save: callers may submit one specialist, record, or draft.
+  function mutateClinicalServices(payload = {}) {
+    ensureInitialized();
+    if (!Database) return { success: false, error: 'SQLite storage is unavailable.' };
+    const operation = String(payload.operation || '');
+    const allowed = new Set(['create-specialist', 'update-specialist', 'delete-specialist', 'upsert-draft', 'delete-draft', 'create-record', 'update-record', 'delete-record']);
+    const snapshotKeys = ['appData', 'specialists', 'records', 'drafts', 'auditLog', 'orders', 'inventory', 'users', 'expenses', 'prList'];
+    if (!allowed.has(operation) || !payload || typeof payload !== 'object' || snapshotKeys.some((key) => Object.prototype.hasOwnProperty.call(payload, key))) {
+      return { success: false, error: 'Unsupported Clinical Services mutation.' };
+    }
+    const specialist = payload.specialist;
+    const draft = payload.draft;
+    const record = payload.record;
+    const target = operation.includes('specialist') ? specialist : (operation.includes('draft') ? draft : record);
+    if ((operation.startsWith('create-') || operation.startsWith('update-') || operation === 'upsert-draft') && (!target || typeof target !== 'object' || Array.isArray(target))) {
+      return { success: false, error: 'Clinical Services mutation requires one target row.' };
+    }
+    const id = String(payload.id || target?.id || '');
+    if (!id) return { success: false, error: 'Clinical Services entity identifier is required.' };
+    const d = openDb();
+    const now = nowIso();
+    let item = null;
+    const parseSetting = (key) => parseJsonValue((d.prepare('SELECT value_json FROM clinical_settings WHERE key = ?').get(key) || {}).value_json, []);
+    const putSetting = (key, value) => d.prepare(`INSERT INTO clinical_settings (key, value_json, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`).run(key, JSON.stringify(value), now);
+    const nextOrder = (table) => Number(d.prepare(`SELECT COALESCE(MAX(record_order), -1) + 1 AS value FROM ${table}`).get().value || 0);
+    const writeSpecialist = (value, existing) => {
+      const config = { ...value }; delete config.id; delete config.name; delete config.status;
+      const row = [id, String(value.name || id), String(value.status || 'Active'), JSON.stringify(config), existing ? existing.record_order : nextOrder('clinical_specialists'), existing ? existing.created_at : now, now];
+      if (existing) d.prepare('UPDATE clinical_specialists SET name = ?, status = ?, config_json = ?, updated_at = ? WHERE id = ?').run(row[1], row[2], row[3], now, id);
+      else d.prepare('INSERT INTO clinical_specialists (id, name, status, config_json, record_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(...row);
+      item = { ...value, id };
+    };
+    const writeDraft = (value, existing) => {
+      const row = [id, String(value.specialistId || ''), JSON.stringify({ ...value, id }), String(value.patientName || ''), String(value.pid || ''), String(value.lastSaved || ''), Number(value.billingStep || 1), existing ? existing.record_order : nextOrder('clinical_drafts'), existing ? existing.created_at : now, now];
+      if (existing) d.prepare('UPDATE clinical_drafts SET specialist_id = ?, draft_json = ?, patient_name = ?, pid = ?, last_saved = ?, billing_step = ?, updated_at = ? WHERE id = ?').run(row[1], row[2], row[3], row[4], row[5], row[6], now, id);
+      else d.prepare('INSERT INTO clinical_drafts (id, specialist_id, draft_json, patient_name, pid, last_saved, billing_step, record_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(...row);
+      item = { ...value, id };
+    };
+    const writeRecord = (value, existing) => {
+      const row = [id, String(value.specialistId || ''), JSON.stringify({ ...value, id }), String(value.date || ''), String(value.time || ''), String(value.receiptNumber || ''), existing ? existing.record_order : nextOrder('clinical_billing_records'), existing ? existing.created_at : now, now];
+      if (existing) d.prepare('UPDATE clinical_billing_records SET specialist_id = ?, order_json = ?, date = ?, time = ?, receipt_number = ?, updated_at = ? WHERE id = ?').run(row[1], row[2], row[3], row[4], row[5], now, id);
+      else d.prepare('INSERT INTO clinical_billing_records (id, specialist_id, order_json, date, time, receipt_number, record_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(...row);
+      item = { ...value, id };
+    };
+    const tx = d.transaction(() => {
+      if (operation === 'create-specialist' || operation === 'update-specialist') {
+        const existing = d.prepare('SELECT * FROM clinical_specialists WHERE id = ?').get(id);
+        if (operation === 'create-specialist' && existing) throw new Error('Clinical specialist already exists.');
+        if (operation === 'update-specialist' && !existing) throw new Error('Clinical specialist was not found.');
+        writeSpecialist(specialist, existing);
+      } else if (operation === 'delete-specialist') {
+        const existing = d.prepare('SELECT * FROM clinical_specialists WHERE id = ?').get(id);
+        if (!existing) throw new Error('Clinical specialist was not found.');
+        d.prepare('DELETE FROM clinical_billing_records WHERE specialist_id = ?').run(id);
+        d.prepare('DELETE FROM clinical_drafts WHERE specialist_id = ?').run(id);
+        d.prepare('DELETE FROM clinical_specialists WHERE id = ?').run(id);
+        putSetting('deletedSpecialistIds', Array.from(new Set([...parseSetting('deletedSpecialistIds').map(String), id])));
+        item = { id };
+      } else if (operation === 'upsert-draft') {
+        const existing = d.prepare('SELECT * FROM clinical_drafts WHERE id = ?').get(id);
+        writeDraft(draft, existing);
+      } else if (operation === 'delete-draft') {
+        const existing = d.prepare('SELECT * FROM clinical_drafts WHERE id = ?').get(id);
+        if (!existing) throw new Error('Clinical draft was not found.');
+        d.prepare('DELETE FROM clinical_drafts WHERE id = ?').run(id); item = { id };
+      } else if (operation === 'create-record' || operation === 'update-record') {
+        const existing = d.prepare('SELECT * FROM clinical_billing_records WHERE id = ?').get(id);
+        if (operation === 'create-record' && existing) throw new Error('Clinical billing record already exists.');
+        if (operation === 'update-record' && !existing) throw new Error('Clinical billing record was not found.');
+        writeRecord(record, existing);
+        if (operation === 'create-record' && payload.removeDraftPid) d.prepare('DELETE FROM clinical_drafts WHERE specialist_id = ? AND pid = ?').run(String(record.specialistId || ''), String(payload.removeDraftPid));
+      } else if (operation === 'delete-record') {
+        const existing = d.prepare('SELECT * FROM clinical_billing_records WHERE id = ?').get(id);
+        if (!existing) throw new Error('Clinical billing record was not found.');
+        d.prepare('DELETE FROM clinical_billing_records WHERE id = ?').run(id);
+        putSetting('deletedRecordIds', Array.from(new Set([...parseSetting('deletedRecordIds').map(String), id])));
+        if (payload.auditEntry && typeof payload.auditEntry === 'object' && !Array.isArray(payload.auditEntry)) putSetting('auditLog', [payload.auditEntry, ...parseSetting('auditLog')]);
+        item = { id };
+      }
+    });
+    try { tx(); return { success: true, item }; }
+    catch (error) { return { success: false, error: error.message, code: 'clinical-mutation-failed' }; }
   }
 
   function deleteRecordOrder(payload = {}) {
@@ -4262,6 +4352,7 @@ function createStorage({ userDataPath, legacyFilePath }) {
     loadDashboardDataAsync,
     loadModuleData,
     loadModuleDataAsync,
+    mutateClinicalServices,
     searchPatients,
     searchPatientsAsync,
     searchInventory,
