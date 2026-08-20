@@ -24,11 +24,6 @@ async function loadPRData(electronAPI) {
   };
 }
 
-async function savePRData(data, electronAPI) {
-  return getElectronAPI(electronAPI).saveData(data);
-}
-
 module.exports = {
-  loadPRData,
-  savePRData
+  loadPRData
 };

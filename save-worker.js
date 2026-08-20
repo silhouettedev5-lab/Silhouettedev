@@ -170,6 +170,11 @@ process.on("message", async (message) => {
       if (process.send) process.send({ type: "save-result", id: message.id, result: result || { success: false, error: "Payment update did not return a result." } });
       return;
     }
+    if (message.type === "mutate-entity") {
+      const result = store.mutateEntity(message.payload || {});
+      if (process.send) process.send({ type: "save-result", id: message.id, result: result || { success: false, error: "Mutation did not return a result." } });
+      return;
+    }
     if (message.type === "delete-record-order") {
       const startedAt = Date.now();
       logRecordDelete("WORKER_RECEIVED", `id=${message.id}`);

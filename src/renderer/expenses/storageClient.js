@@ -29,12 +29,7 @@ async function loadExpenseData(electronAPI) {
   return normalizeData(data);
 }
 
-async function saveExpenseData(data, electronAPI) {
-  return getElectronAPI(electronAPI).saveData(data);
-}
-
 module.exports = {
   loadExpenseData,
-  normalizeData,
-  saveExpenseData
+  normalizeData
 };

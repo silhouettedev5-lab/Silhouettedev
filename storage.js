@@ -3720,6 +3720,61 @@ function createStorage({ userDataPath, legacyFilePath }) {
     }
   }
 
+  function mutateEntity(payload = {}) {
+    ensureInitialized();
+    if (!Database) return { success: false, error: 'SQLite storage is unavailable.' };
+    const entity = String(payload.entity || '');
+    const operation = String(payload.operation || '');
+    const currentUser = payload.currentUser || {};
+    const audit = payload.audit || {};
+    const configs = {
+      inventory: { table: 'inventory', key: 'id', fields: ['id', 'name', 'category', 'price'], map: mapInventoryRow },
+      pr: { table: 'pr_contacts', key: 'id', fields: ['id', 'name', 'phone', 'hospital'], map: (row) => ({ id: row.id, syncId: row.uuid, branchId: row.branch_id, syncStatus: row.sync_status, name: row.name, phone: row.phone, hospital: row.hospital }) },
+      expense: { table: 'expenses', key: 'id', fields: ['id', 'date', 'purpose', 'category', 'amount', 'note', 'createdBy', 'createdAt'], map: (row) => ({ id: row.id, syncId: row.uuid, branchId: row.branch_id, syncStatus: row.sync_status, date: row.date, purpose: row.purpose, category: row.category, amount: row.amount, note: row.note || '', createdBy: row.created_by, createdAt: row.created_at_source || row.created_at }) },
+      user: { table: 'users', key: 'username', fields: ['username', 'password', 'role', 'fullName'], map: mapUserRow },
+      profile: { table: 'company_profile', key: 'id', fields: ['name', 'address', 'email', 'contact', 'logo'], map: mapCompanyProfileRow }
+    };
+    const config = configs[entity];
+    if (!config || !['create', 'update', 'delete'].includes(operation)) return { success: false, error: 'Unsupported targeted mutation.' };
+    if (entity !== 'profile' && !(currentUser.role === 'Admin' || (entity === 'inventory' && currentUser.role === 'Staff'))) {
+      return { success: false, code: 'permission-denied', error: 'You do not have permission for this mutation.' };
+    }
+    const item = payload.item || {};
+    const keyValue = entity === 'profile' ? 1 : String(payload.id ?? item[config.key] ?? '');
+    if (!keyValue) return { success: false, error: 'Entity identifier is required.' };
+    const d = openDb(); const now = nowIso(); let resultItem = null; let auditRow = null;
+    const tx = d.transaction(() => {
+      const where = entity === 'profile' ? 'id = 1' : `${config.key} = ?`;
+      const existing = d.prepare(`SELECT * FROM ${config.table} WHERE ${where}`).get(...(entity === 'profile' ? [] : [keyValue]));
+      if (operation === 'create' && existing) throw new Error('Entity already exists.');
+      if (operation !== 'create' && !existing) { const error = new Error('Entity not found.'); error.code = 'not-found'; throw error; }
+      if (operation === 'delete') {
+        enqueueDelete(d, config.table, { entityId: existing.uuid || existing.id, branchId: existing.branch_id, recordHash: existing.record_hash }, now);
+        d.prepare(`DELETE FROM ${config.table} WHERE ${where}`).run(...(entity === 'profile' ? [] : [keyValue]));
+        resultItem = { id: entity === 'profile' ? 1 : existing[config.key], syncId: existing.uuid || existing.id };
+      } else {
+        const row = { ...(existing || {}), ...item };
+        const uuid = existing?.uuid || existing?.id || randomUuid();
+        const branchId = existing?.branch_id || getBranchId(currentUser.branchId);
+        const order = entity === 'profile' ? 0 : (existing?.record_order ?? Number(d.prepare(`SELECT COALESCE(MAX(record_order), -1) + 1 AS value FROM ${config.table}`).get().value || 0));
+        const values = entity === 'inventory' ? [row.id, uuid, row.name, row.category, normalizeNumber(row.price), order, branchId, 'pending', existing?.created_at || now, now, existing?.last_synced_at || null, null]
+          : entity === 'pr' ? [row.id, uuid, row.name, row.phone || 'N/A', row.hospital || '', row.hospital ? 1 : 0, order, branchId, 'pending', existing?.created_at || now, now, existing?.last_synced_at || null, null]
+          : entity === 'expense' ? [row.id, uuid, row.date, row.purpose, row.category, normalizeNumber(row.amount), row.note || '', row.createdBy, row.createdAt || now, order, branchId, 'pending', existing?.created_at || now, now, existing?.last_synced_at || null, null]
+          : entity === 'user' ? [existing?.id || randomUuid(), row.username, row.password, row.role, row.fullName, order, branchId, 'pending', existing?.created_at || now, now, existing?.last_synced_at || null, null]
+          : [uuid, row.name, row.address, row.email, row.contact, row.logo || '', branchId, 'pending', existing?.created_at || now, now, existing?.last_synced_at || null, null];
+        const inserts = { inventory: 'INSERT INTO inventory (id,uuid,name,category,price,record_order,branch_id,sync_status,created_at,updated_at,last_synced_at,record_hash) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)', pr: 'INSERT INTO pr_contacts (id,uuid,name,phone,hospital,hospital_present,record_order,branch_id,sync_status,created_at,updated_at,last_synced_at,record_hash) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)', expense: 'INSERT INTO expenses (id,uuid,date,purpose,category,amount,note,created_by,created_at_source,record_order,branch_id,sync_status,created_at,updated_at,last_synced_at,record_hash) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)', user: 'INSERT INTO users (id,username,password,role,full_name,record_order,branch_id,sync_status,created_at,updated_at,last_synced_at,record_hash) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)', profile: 'INSERT INTO company_profile (id,uuid,name,address,email,contact,logo,branch_id,sync_status,created_at,updated_at,last_synced_at,record_hash) VALUES (1,?,?,?,?,?,?,?,?,?,?,?,?)' };
+        if (existing) { d.prepare(`DELETE FROM ${config.table} WHERE ${where}`).run(...(entity === 'profile' ? [] : [keyValue])); }
+        const hash = hashRecord(values); values[values.length - 1] = hash; d.prepare(inserts[entity]).run(...values);
+        const saved = d.prepare(`SELECT * FROM ${config.table} WHERE ${entity === 'profile' ? 'id = 1' : `${config.key} = ?`}`).get(...(entity === 'profile' ? [] : [row[config.key]]));
+        enqueueSyncJob(d, config.table, saved.uuid || saved.id, existing ? 'UPDATE' : 'CREATE', buildPayloadFromRow(config.table, saved), now);
+        resultItem = config.map(saved);
+      }
+      auditRow = appendAuditRow(d, audit, currentUser, now);
+    });
+    try { tx(); return { success: true, item: resultItem, audit: auditRow }; }
+    catch (error) { return { success: false, code: error.code || 'mutation-failed', error: error.message }; }
+  }
+
   function deleteRecordOrder(payload = {}) {
     ensureInitialized();
     if (!Database) return { success: false, error: 'SQLite storage is unavailable.' };
@@ -4213,6 +4268,7 @@ function createStorage({ userDataPath, legacyFilePath }) {
     searchInventoryAsync,
     loadRecordsPage,
     loadRecordsPageAsync,
+    mutateEntity,
     updatePayment,
     updateRecordOrder,
     deleteRecordOrder,

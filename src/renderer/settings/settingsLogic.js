@@ -145,6 +145,7 @@ function changePassword(users = [], currentUser = {}, currentPassword, newPasswo
   const nextUser = { ...existing, password: newPassword };
   return {
     ok: true,
+    user: nextUser,
     users: users.map((user) => user.username === existing.username ? nextUser : user),
     shouldLogout: true,
     audit: {

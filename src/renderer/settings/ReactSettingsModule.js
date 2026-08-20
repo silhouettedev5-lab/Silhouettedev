@@ -13,7 +13,7 @@ const {
   updateReceiptSettings,
   updateUser
 } = require("./settingsLogic");
-const { loadSettingsData, saveSettingsData } = require("./storageClient");
+const { loadSettingsData } = require("./storageClient");
 const { AssemblyLoader } = require("../shared/CardComponents");
 const { ResponsiveTableContainer } = require("../shared/ResponsiveTableContainer");
 
@@ -120,19 +120,17 @@ function ReactSettingsModule({ currentUser, electronAPI, initialData }) {
 
   React.useEffect(() => { load(); }, []);
 
-  async function persist(nextData) {
-    setData(nextData);
-    if (typeof window !== "undefined") {
-      window.SilhouetteReactData = nextData;
-      window.dispatchEvent(new CustomEvent("silhouette-data-updated", { detail: { data: nextData } }));
-    }
-    Promise.resolve(saveSettingsData(nextData, electronAPI)).catch((err) => setError(err.message || "Unable to save changes."));
-  }
-
   async function applyResult(result, patch) {
     if (!result.ok) return result;
+    const entity = patch.companyProfile ? "profile" : "user";
+    const action = String(result.audit?.action || "");
+    const operation = action.startsWith("CREATE") ? "create" : action.startsWith("DELETE") ? "delete" : "update";
+    const item = patch.companyProfile || result.user;
+    const saved = await electronAPI.mutateEntity({ entity, operation, item, id: entity === "user" ? (result.user?.username || result.user?.id) : 1, audit: result.audit, currentUser: user });
+    if (!saved || saved.success === false) throw new Error(saved?.error || "Unable to save changes.");
     const nextData = { ...data, ...patch, auditLog: appendAuditLog(data.auditLog, result.audit, user) };
-    await persist(nextData);
+    setData(nextData);
+    if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("silhouette-data-updated", { detail: { data: nextData } }));
     setMessage("Changes saved.");
     return result;
   }

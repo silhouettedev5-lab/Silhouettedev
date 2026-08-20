@@ -24,11 +24,6 @@ async function loadSettingsData(electronAPI) {
   };
 }
 
-async function saveSettingsData(data, electronAPI) {
-  return getElectronAPI(electronAPI).saveData(data);
-}
-
 module.exports = {
-  loadSettingsData,
-  saveSettingsData
+  loadSettingsData
 };

@@ -1374,7 +1374,7 @@ function App({ initialPath, electronAPI, initialUser, initialData, startupDataPr
       return;
     }
 
-    if (!api || typeof api.saveData !== "function") {
+    if (!api || typeof api.createUserAccount !== "function") {
       setAuthError("Unable to save account. Storage adapter is unavailable.");
       return;
     }
@@ -1408,13 +1408,7 @@ function App({ initialPath, electronAPI, initialUser, initialData, startupDataPr
         setSuccessState({ type: "signup", user: prepared.user });
         return;
       }
-      await api.saveData(prepared.data);
-      window.SilhouetteReactData = prepared.data;
-      setAuthData(prepared.data);
-      setPendingUser(prepared.user);
-      writeStoredUser(prepared.user);
-      setAuthError("");
-      setSuccessState({ type: "signup", user: prepared.user });
+      throw new Error("Full-state account persistence is no longer supported.");
     } catch (error) {
       setAuthError(error && error.message ? error.message : "Unable to create account.");
     } finally {

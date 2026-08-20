@@ -527,6 +527,16 @@ function deleteRecordOrderInWorker(payload) {
   });
 }
 
+function mutateEntityInWorker(payload) {
+  return new Promise((resolve, reject) => {
+    const worker = getSaveWorker(); const id = ++saveWorkerRequestId;
+    saveWorkerCallbacks.set(id, { resolve, reject });
+    worker.send({ type: "mutate-entity", id, payload: payload || {}, paths: { userDataPath: app.getPath("userData"), legacyFilePath: getLegacyFilePath() } }, (error) => {
+      if (!error) return; saveWorkerCallbacks.delete(id); reject(error);
+    });
+  });
+}
+
 function loadAnalysisDataInWorker() {
   return new Promise((resolve, reject) => {
     const worker = getSaveWorker();
@@ -859,6 +869,15 @@ ipcMain.handle("delete-record-order", async (event, payload) => {
     console.error("[SAVE] Delete record worker failed:", error);
     return { success: false, error: error.message };
   }
+});
+
+ipcMain.handle("mutate-entity", async (event, payload) => {
+  try {
+    const result = await mutateEntityInWorker(payload || {});
+    if (result && result.success === false) return result;
+    requestCloudSync(0);
+    return result || { success: false, error: "Mutation did not return a result." };
+  } catch (error) { return { success: false, error: error.message }; }
 });
 
 ipcMain.handle("load-analysis-data", async () => {

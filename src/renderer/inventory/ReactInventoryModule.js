@@ -16,7 +16,7 @@ const {
   renameCategory,
   updateInventoryItem
 } = require("./inventoryLogic");
-const { loadInventoryData, saveInventoryData } = require("./storageClient");
+const { loadInventoryData } = require("./storageClient");
 const { AssemblyLoader } = require("../shared/CardComponents");
 const { ResponsiveTableContainer } = require("../shared/ResponsiveTableContainer");
 
@@ -319,22 +319,28 @@ function ReactInventoryModule({ currentUser, electronAPI, initialData, appDate =
     console.info(`[LOADER] Inventory React state received ${inventoryDataCountSummary(data)}`);
   }, [data]);
 
-  async function persist(nextData) {
-    setData(nextData);
-    if (typeof window !== "undefined") {
-      window.SilhouetteReactData = nextData;
-      window.dispatchEvent(new CustomEvent("silhouette-data-updated", { detail: { data: nextData } }));
-    }
-    Promise.resolve(saveInventoryData(nextData, electronAPI)).catch((err) => setError(err.message || "Unable to save changes."));
-  }
-
   async function applyInventoryResult(result) {
     if (!result.ok) return result;
-    await persist({
+    const action = String(result.audit?.action || "");
+    const operation = action.startsWith("CREATE") ? "create" : action.startsWith("DELETE") ? "delete" : "update";
+    if (action === "RENAME_CATEGORY") {
+      const changed = (data.inventory || []).filter((item, index) => String(item.category) !== String(result.inventory[index]?.category));
+      for (const item of changed) {
+        const replacement = result.inventory.find((entry) => String(entry.id) === String(item.id));
+        const saved = await electronAPI.mutateEntity({ entity: "inventory", operation: "update", item: replacement, audit: result.audit, currentUser: user });
+        if (!saved || saved.success === false) throw new Error(saved?.error || "Unable to rename category.");
+      }
+    } else {
+      const saved = await electronAPI.mutateEntity({ entity: "inventory", operation, item: result.item, audit: result.audit, currentUser: user });
+      if (!saved || saved.success === false) throw new Error(saved?.error || "Unable to save inventory changes.");
+    }
+    const nextData = {
       ...data,
       inventory: result.inventory,
       auditLog: appendAuditLog(data.auditLog, result.audit, user)
-    });
+    };
+    setData(nextData);
+    if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("silhouette-data-updated", { detail: { data: nextData } }));
     return result;
   }
 

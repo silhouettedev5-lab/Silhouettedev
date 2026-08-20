@@ -22,7 +22,7 @@ const {
   totalExpenses,
   updateExpense
 } = require("./expenseLogic");
-const { loadExpenseData, saveExpenseData } = require("./storageClient");
+const { loadExpenseData } = require("./storageClient");
 const { AssemblyLoader } = require("../shared/CardComponents");
 const { ResponsiveTableContainer } = require("../shared/ResponsiveTableContainer");
 
@@ -297,7 +297,10 @@ function ReactExpensesModule({ currentUser, electronAPI, initialData }) {
 
   React.useEffect(() => { load(); }, []);
 
-  function persist(result) {
+  async function persist(result) {
+    const operation = String(result.audit?.action || "").startsWith("CREATE") ? "create" : String(result.audit?.action || "").startsWith("DELETE") ? "delete" : "update";
+    const saved = await electronAPI.mutateEntity({ entity: "expense", operation, item: result.expense, audit: result.audit, currentUser: user });
+    if (!saved || saved.success === false) throw new Error(saved?.error || "Unable to save expense changes.");
     const nextData = {
       ...data,
       expenses: result.expenses,
@@ -308,16 +311,15 @@ function ReactExpensesModule({ currentUser, electronAPI, initialData }) {
       window.SilhouetteReactData = nextData;
       window.dispatchEvent(new CustomEvent("silhouette-data-updated", { detail: { data: nextData } }));
     }
-    Promise.resolve(saveExpenseData(nextData, electronAPI)).catch((err) => setError(err.message || "Unable to save expense changes."));
     return nextData;
   }
 
-  function handleSave(form) {
+  async function handleSave(form) {
     const result = modal && modal.expense
       ? updateExpense(data.expenses, modal.expense.id, form, user)
       : createExpense(data.expenses, form, user);
     if (!result.ok) return result;
-    persist(result);
+    await persist(result);
     setSelectedDate(result.expense.date);
     setModal(null);
     return result;
@@ -327,13 +329,13 @@ function ReactExpensesModule({ currentUser, electronAPI, initialData }) {
     setDeleteTarget(expense);
   }
 
-  function confirmDelete(expense) {
+  async function confirmDelete(expense) {
     const result = deleteExpense(data.expenses, expense.id, user);
     if (!result.ok) {
       setError((result.errors || ["Unable to delete expense."]).join(" "));
       return;
     }
-    persist(result);
+    await persist(result);
     setDeleteTarget(null);
   }
 

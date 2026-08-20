@@ -139,6 +139,7 @@ function deleteExpense(expenses = [], id, user = {}) {
   if (!existing) return { ok: false, errors: ["Expense record not found."] };
   return {
     ok: true,
+    expense: existing,
     expenses: getExpenses(expenses).filter((expense) => expense.id !== id),
     audit: { action: "DELETE_EXPENSE", details: `Deleted expense ${id}: ${existing.purpose} (${formatCurrency(existing.amount)}).` }
   };

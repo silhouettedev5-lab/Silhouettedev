@@ -14,7 +14,7 @@ const {
   getHospitalGroups,
   updatePRContact
 } = require("./prLogic");
-const { loadPRData, savePRData } = require("./storageClient");
+const { loadPRData } = require("./storageClient");
 const { AssemblyLoader } = require("../shared/CardComponents");
 const { ResponsiveTableContainer } = require("../shared/ResponsiveTableContainer");
 
@@ -156,13 +156,15 @@ function ReactPRManagementModule({ currentUser, electronAPI, initialData, appDat
   React.useEffect(() => { load(); }, []);
 
   async function persist(result) {
+    const operation = String(result.audit?.action || "").startsWith("CREATE") ? "create" : String(result.audit?.action || "").startsWith("DELETE") ? "delete" : "update";
+    const saved = await electronAPI.mutateEntity({ entity: "pr", operation, item: result.contact, audit: result.audit, currentUser: user });
+    if (!saved || saved.success === false) throw new Error(saved?.error || "Unable to save PR changes.");
     const nextData = { ...data, prList: result.prList, auditLog: appendAuditLog(data.auditLog, result.audit, user) };
     setData(nextData);
     if (typeof window !== "undefined") {
       window.SilhouetteReactData = nextData;
       window.dispatchEvent(new CustomEvent("silhouette-data-updated", { detail: { data: nextData } }));
     }
-    Promise.resolve(savePRData(nextData, electronAPI)).catch((err) => setError(err.message || "Unable to save PR changes."));
   }
 
   function create(form) {

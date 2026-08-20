@@ -39,12 +39,6 @@ async function loadInventoryData(electronAPI) {
   return result;
 }
 
-async function saveInventoryData(data, electronAPI) {
-  const api = getElectronAPI(electronAPI);
-  return api.saveData(data);
-}
-
 module.exports = {
-  loadInventoryData,
-  saveInventoryData
+  loadInventoryData
 };
