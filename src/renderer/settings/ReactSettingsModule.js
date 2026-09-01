@@ -16,6 +16,7 @@ const {
 const { loadSettingsData } = require("./storageClient");
 const { AssemblyLoader } = require("../shared/CardComponents");
 const { ResponsiveTableContainer } = require("../shared/ResponsiveTableContainer");
+const { setCachedCompanyLogo } = require("../shared/companyLogoCache");
 
 const h = React.createElement;
 
@@ -138,7 +139,11 @@ function ReactSettingsModule({ currentUser, electronAPI, initialData }) {
   function saveProfile(form) {
     const result = updateCompanyProfile(data.companyProfile, form);
     if (!result.ok) return result;
-    applyResult(result, { companyProfile: result.companyProfile }).catch((err) => setError(err.message));
+    applyResult(result, { companyProfile: result.companyProfile }).then(() => {
+      // Keep the session-level receipt logo cache in sync with the newly
+      // saved logo so new receipts don't need an app restart to see it.
+      setCachedCompanyLogo(result.companyProfile && result.companyProfile.logo);
+    }).catch((err) => setError(err.message));
     return result;
   }
 

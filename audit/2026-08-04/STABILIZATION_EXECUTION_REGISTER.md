@@ -255,3 +255,70 @@ Manual acceptance checklist for the user:
 **TEST B — Backdated Dashboard:** (1) choose a known historical date containing records; (2) note the expected order/revenue values from the source data; (3) backdate the app to that date via the Calendar panel; (4) open Dashboard; (5) confirm cards/records correspond to that date; (6) switch to another historical date; (7) confirm Dashboard changes to the second date.
 
 Phase 7 is not considered fully closed until the user confirms both. Stopping here — Phase 8 and cloud/multi-branch work not started.
+
+## PHASE 7C — BACKDATE STATE + RECEIPT LOGO CORRECTION
+
+Manual testing after Phase 7B (`b34597c`) confirmed patient search/history is now correct, but found three remaining user-visible issues. All three are repaired here; none of Phase 5's targeted mutation architecture, `loadPatientHistory()`, top-bar search, or the Phase 7 route optimizations were touched — this checkpoint made **zero changes** to `storage.js`, `main.js`, `preload.js`, or `save-worker.js`.
+
+### 1–2. Header working-date display + Dashboard still showing the wrong historical day
+
+- **Trace performed:** Calendar picker (`ShellUtilityPanel`, part of `AppShell`'s persistent chrome, reachable from any route) → `silhouette-date-filter` `CustomEvent` → **[gap]** nothing above `ReactDashboardModule` ever listened for it → `ReactDashboardModule`'s own `summaryDate` state (local, seeded `new Date()` on every mount) → header (`HeaderClock`, a fully separate component with its own ticking `clock` state, never reading anything date-related from Dashboard or anywhere else).
+- **Two date concepts identified, as requested:** (A) real system/today date — `HeaderClock`'s internal `clock` (ticks every second), and every audit/save timestamp elsewhere in the app (`nowIso()`, `new Date().toISOString()` in `storage.js`, unrelated and correctly left untouched). (B) selected application/business date — before this checkpoint, this only existed as `ReactDashboardModule`'s own private `summaryDate`; nothing else in the app could read it.
+- **Header root cause:** `HeaderClock` never received or displayed any selected-date concept — it only ever rendered real system time, so backdating had no visible effect on the header by design gap, not a bug in the clock itself.
+- **Dashboard root cause (the reason Phase 7B's date-math fix alone did not fix the real app):** `ReactDashboardModule`'s `summaryDate` was declared `React.useState(new Date())` — always today, regardless of any prior selection — because the Calendar picker that changes the date lives in `AppShell`'s always-available chrome, not inside the Dashboard route. Sequence that reproduces the bug: open the Calendar from any route (or from Dashboard, then navigate away), pick a historical date, then navigate to (or back to) Dashboard — a **new** `ReactDashboardModule` instance mounts and its `summaryDate` resets to today, discarding the previous selection. Phase 7B's `julianday(date, 'localtime')`/local-key fixes were re-verified and remain correct (see below) — the remaining defect was a **route-remount state-lifecycle gap**, not the date math.
+- **Authoritative application-date state (the fix):** lifted to `App` (`src/renderer/App.jsx`) as `activeAppDate`, using the existing `silhouette-date-filter` event as the transport (no new store/context/framework introduced): `App` now also listens for that event and holds `activeAppDate`, which is passed to `AppShell` (for `HeaderClock`'s date half) and, only for the Dashboard route, as an `appDate` prop (plus `onAppDateChange`) via `renderRoute()`. `ReactDashboardModule` now seeds `summaryDate`'s initial state from the `appDate` prop instead of unconditionally `new Date()`, which is what makes the selection survive a route remount. Dashboard's own Previous/Next-Day arrows now also call `onAppDateChange` so arrow-driven navigation (not just the Calendar panel) keeps the header in sync. `HeaderClock` renders the DATE half from `activeAppDate` (falls back to live time when not backdated) and the TIME half from its own unchanged live clock — system time was deliberately left independent, per the required distinction.
+- **Business-date SQL precedence (re-confirmed, unchanged):** `orders.date` — the visit/billing date set once at `createBilling()` time — remains the sole authoritative business date for Dashboard; `created_at` was not used and was not considered a candidate change. `expenses.date`'s bare-local-date semantics are unchanged. No schema, query, or index was touched this phase.
+- **Before/after historical-date results:** Phase 7B's `scripts/verify-phase7b-dashboard-dates.js` was re-run unmodified against the disposable clone (SQL layer untouched, so unchanged results expected and confirmed) — all 5 dates still pass:
+
+| Date (role) | Expected order count | Dashboard count | PASS/FAIL |
+| --- | --- | --- | --- |
+| busiest historical date | 65 | 65 | PASS |
+| earliest historical date | 1 | 1 | PASS |
+| most recent date | 1 | 1 | PASS |
+| another month with data | 7 | 7 | PASS |
+| zero-data date | 0 | 0 | PASS |
+
+  (Full card sets — revenue, discounts, full payments, outstanding, monthly figures — matched exactly in every case, as in Phase 7B.) A "today" case was not run separately: the disposable clone's data ends `2026-06-30` and the real current date has no rows in that clone, so it is equivalent to the zero-data case already covered.
+- **New state-flow test (per the explicit instruction not to trust automated date-math tests alone):** `tests/dashboard/dashboardAppDateState.test.js` exercises the real `ReactDashboardModule` component (not a reimplementation) and the real `storageClient.js#loadDashboardData` contract: (1) mounting with a historical `appDate` prop renders that date in the Daily Payment Summary heading, not today; (2) two separate mounts with different `appDate` props stay isolated (proves no cross-mount/remount leakage — the exact bug); (3) mounting with no `appDate` prop still falls back to today (default behavior preserved); (4) `storageClient.loadDashboardData()` forwards the exact `{ date }` object to the narrow IPC loader unchanged. All 4 pass.
+- **Stale-request / rapid-switching behavior:** the `loadRequestRef` guard added in Phase 7B is unchanged and still present — an out-of-order response cannot overwrite the latest selection. Combined with the remount fix, switching dates rapidly via the Calendar panel, via the Dashboard's own arrows, or via a route change and back all now converge on the same authoritative `activeAppDate`.
+- **Route navigation date retention:** confirmed by test (2) above and by construction — `App` (which owns `activeAppDate`) does not unmount across route navigation; only the routed child does, and it is now re-seeded from the surviving parent state on every mount.
+
+### 3. Company logo missing from patient receipts
+
+- **Trace performed:** `company_profile.logo` (SQLite, confirmed present in the disposable clone: 2,086,122 bytes, valid `data:image/png;base64,...`) → `loadCompanyLogo()`/`loadCompanyLogoAsync()` (`storage.js`, unchanged, already correct) → `load-company-logo` IPC (`main.js`/`save-worker.js`/`preload.js`, unchanged, already correct) → receipt component. Three call sites were inspected individually rather than assumed identical.
+- **Root cause 1 (Billing `ReceiptPreview`, reused by Clinical Services' in-progress billing flow, and Records' `ReceiptPreviewModal`):** both already had the Phase 7 lazy-fetch `useEffect`, but neither gated the "Print"/"Print Receipt" button on the fetch completing. `printReceiptAndFinish()`/the inline print handler call `frame.contentWindow.print()` synchronously the moment the button is clicked. Before Phase 7, `companyProfile.logo` was always present synchronously in the route DTO, so this was never a race; after Phase 7 made the logo an async afterthought, a user (or an auto-print flow) clicking Print before the ~50–100 ms IPC round trip resolves prints a receipt with no logo, even though the on-screen preview would show it correctly a moment later. This matches "does print rendering occur before image load?" from the trace checklist exactly.
+- **Root cause 2 (Clinical Services' `ClinicalReceiptPreviewModal`, used to view an already-billed clinical record's receipt — a separate component from the in-progress-billing `ReceiptPreview`):** this component was missed entirely during Phase 7 — it still rendered directly from `companyProfile` (logo-less for this route by Phase 7 design) with no fetch effect at all, and its call site did not even pass `electronAPI` down to it. This path never showed a logo, not just under a race.
+- **Preferred architecture confirmed and implemented:** receipt opens → renders from a cached/narrow logo if already available → otherwise fetches asynchronously → Print is disabled (labeled "Preparing Receipt.../Preparing...") until the logo has resolved or a fetch attempt has completed → only then can print fire. Startup remains metadata-only; `loadStartupData()` was not modified.
+- **Caching:** added `src/renderer/shared/companyLogoCache.js` — a small session-level, in-memory (not persisted, not global `appData`) cache with request de-duplication. All three receipt components seed their initial `profile.logo` from this cache (instant, no flash of "Preparing..." on repeat opens within a session) and populate it on first successful fetch. Settings' `saveProfile()` now also pushes a newly saved logo into this cache immediately after a successful save (`src/renderer/settings/ReactSettingsModule.js`), so a logo change is reflected on the next receipt without an app restart; saving an empty/removed logo clears the cache the same way.
+- **Regression tests (new, `tests/billing/receiptLogo.test.js`, 10 tests):** cache get/set/invalidate and de-duplication of concurrent requests; graceful empty-string behavior with no `electronAPI`; for each of the three receipt components — renders the logo immediately when already cached (no race), and Print starts **disabled** with a "Preparing..." label when the logo has not yet resolved (the exact defect being closed); and a dedicated `storage.loadStartupData()` check proving an oversized logo still returns `''` in the startup DTO while `loadCompanyLogo()` still returns the full value on demand (startup-payload optimization unaffected). `ClinicalReceiptPreviewModal` was added to `ReactClinicalServicesModule.js`'s exports to make it directly testable (no behavior change).
+
+### Regression suite results (this checkpoint)
+
+`npm run build:react` passed. `npm run test:dashboard` 15/15 (11 existing + 4 new state-flow tests), `npm run test:settings` 5/5, `npm run test:records` 13/13, `npm run test:analysis` 7/7, `npm run test:inventory` 13/13, `npm run test:expenses` 4/4, `npm run test:audit` 4/4 (all `node --test`). `node --test tests/clinical-services/*.test.js` 16/16. `npm run test:sync` 6/6 and `npm run test:billing` 27/27 (17 existing + 10 new receipt-logo tests; Electron-backed). `scripts/verify-phase7b-dashboard-dates.js` and `scripts/measure-phase7-routes.js` re-run clean against the disposable clone — all Phase 7 route payload byte counts identical to the Phase 7/7B checkpoints (Dashboard still 335 B; no route regained a historical-array or startup logo transfer). Search of `src/renderer` for `saveData(` returned zero matches.
+
+### Schema / network status
+
+No schema, table, index, or SQL query change of any kind this phase — `storage.js`, `main.js`, `preload.js`, and `save-worker.js` are byte-identical to the Phase 7B checkpoint. Sync remained disabled/opt-in; no Supabase request, sync-queue scan, processing, or deletion occurred. No write to the original company database occurred (all reads/writes used the disposable clone or temporary test databases).
+
+### Files changed
+
+`src/renderer/App.jsx`, `src/renderer/dashboard/ReactDashboardModule.js`, `src/renderer/billing/ReactBillingModule.js`, `src/renderer/records/ReactRecordsModule.js`, `src/renderer/clinical-services/ReactClinicalServicesModule.js`, `src/renderer/settings/ReactSettingsModule.js`, new `src/renderer/shared/companyLogoCache.js`, new `tests/dashboard/dashboardAppDateState.test.js`, new `tests/billing/receiptLogo.test.js`, this register.
+
+### Phase 7C result
+
+**PHASE 7C AUTOMATED VERIFICATION — PASS.**
+
+**AWAITING USER MANUAL ACCEPTANCE:**
+- Header selected-date display
+- Historical Dashboard data
+- Patient receipt company logo
+
+Manual acceptance checklist for the user:
+
+**TEST A — Header backdate:** (1) note today's date shown in the header; (2) select a previous date via the Calendar panel; (3) confirm the header immediately changes to the selected date; (4) navigate away and back; (5) confirm the selected date remains visible.
+
+**TEST B — Historical Dashboard:** (1) select a historical date known to have clinic activity; (2) confirm the header shows the selected date; (3) confirm Dashboard figures/records belong to that date; (4) select a different historical date; (5) confirm Dashboard changes accordingly; (6) return to today; (7) confirm today's Dashboard returns.
+
+**TEST C — Receipt logo:** (1) create/open a patient receipt; (2) confirm the company logo appears at the top; (3) print/preview the receipt; (4) confirm the logo appears in the printed receipt; (5) reopen another historical receipt; (6) confirm the logo appears there too.
+
+Phase 7 is not considered fully closed until the user manually confirms all three. Stopping here — Phase 8, Supabase, multi-branch, and CEO dashboard work not started.

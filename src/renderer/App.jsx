@@ -883,15 +883,21 @@ function CloseConfirmationModal({ onCancel, onConfirm }) {
     )
   );
 }
-function HeaderClock() {
+function HeaderClock({ activeAppDate }) {
   const [clock, setClock] = React.useState(() => new Date());
 
   React.useEffect(() => {
+    // Real system time: this stays independent of the selected working
+    // date, matching actual timestamps/current runtime operations.
     const timer = setInterval(() => setClock(new Date()), 1000);
     return () => clearInterval(timer);
   }, []);
 
-  const formattedDate = clock.toLocaleDateString("en-US", {
+  // The header's DATE reflects the active application/business date
+  // (today by default; the backdated selection when one is active). The
+  // TIME always reflects real system time.
+  const displayDate = activeAppDate instanceof Date && !Number.isNaN(activeAppDate.getTime()) ? activeAppDate : clock;
+  const formattedDate = displayDate.toLocaleDateString("en-US", {
     weekday: "long",
     month: "long",
     day: "numeric",
@@ -1077,7 +1083,7 @@ function WindowTitleBar({ title }) {
   );
 }
 
-function AppShell({ currentPath, currentUser, appData, onNavigate, onLogout, children }) {
+function AppShell({ currentPath, currentUser, appData, activeAppDate, onNavigate, onLogout, children }) {
   if (typeof window !== "undefined") {
     window.__silhouetteRenderCounts = window.__silhouetteRenderCounts || {};
     window.__silhouetteRenderCounts.AppShell = (window.__silhouetteRenderCounts.AppShell || 0) + 1;
@@ -1253,7 +1259,7 @@ function AppShell({ currentPath, currentUser, appData, onNavigate, onLogout, chi
           h("button", { className: "shell-action-button clinical-services-button", type: "button", onClick: () => onNavigate("/clinical-services"), "aria-label": "Clinical Services", title: "Clinical Services" }, "\u{1FA7A}"),
           h("div", { className: "shell-date-time" },
             h("button", { className: "date-calendar-button", type: "button", onClick: () => setPanel("calendar"), "aria-label": "Open calendar filter" }, "\u{1F4C5}"),
-            h(HeaderClock)
+            h(HeaderClock, { activeAppDate })
           )
         )
       ),
@@ -1300,9 +1306,25 @@ function App({ initialPath, electronAPI, initialUser, initialData, startupDataPr
   const [authError, setAuthError] = React.useState("");
   const [authLoading, setAuthLoading] = React.useState(!initialData);
   const [successState, setSuccessState] = React.useState(null);
+  // Single authoritative selected business/working date, shared by the
+  // header display and Dashboard. Real system time (HeaderClock's live
+  // clock, audit/save timestamps) is intentionally left independent of
+  // this and continues to use new Date()/Date.now() directly.
+  const [activeAppDate, setActiveAppDate] = React.useState(() => new Date());
   const firstCommitLogged = React.useRef(false);
   const startupReadyNotified = React.useRef(false);
   const routeNavigationStartedAt = React.useRef(null);
+
+  React.useEffect(() => {
+    function handleAppDateFilter(event) {
+      const nextDate = event && event.detail ? event.detail.date : null;
+      if (!nextDate) return;
+      const parsed = new Date(`${nextDate}T00:00:00`);
+      if (!Number.isNaN(parsed.getTime())) setActiveAppDate(parsed);
+    }
+    window.addEventListener("silhouette-date-filter", handleAppDateFilter);
+    return () => window.removeEventListener("silhouette-date-filter", handleAppDateFilter);
+  }, []);
 
   function notifyStartupReady(reason = "startup-ready") {
     if (startupReadyNotified.current) return;
@@ -1513,6 +1535,8 @@ function App({ initialPath, electronAPI, initialUser, initialData, startupDataPr
         currentUser,
         electronAPI: electronAPI || window.electronAPI,
         initialData: routeInitialData,
+        appDate: activeAppDate,
+        onAppDateChange: setActiveAppDate,
         onNavigate: navigate
       });
     }
@@ -1593,7 +1617,7 @@ function App({ initialPath, electronAPI, initialUser, initialData, startupDataPr
 
   const activeRoute = ROUTES.find((item) => item.path === currentPath);
   if (activeRoute && activeRoute.module === "legacy") {
-    return h(AppShell, { currentPath, currentUser, appData: authData, onNavigate: navigate, onLogout: handleLogout },
+    return h(AppShell, { currentPath, currentUser, appData: authData, activeAppDate, onNavigate: navigate, onLogout: handleLogout },
       h(RouteErrorBoundary, { routeKey: currentPath }, h(LegacyFallbackView))
     );
   }
@@ -1635,7 +1659,7 @@ function App({ initialPath, electronAPI, initialUser, initialData, startupDataPr
     );
   }
 
-  return h(AppShell, { currentPath, currentUser, appData: authData, onNavigate: navigate, onLogout: handleLogout },
+  return h(AppShell, { currentPath, currentUser, appData: authData, activeAppDate, onNavigate: navigate, onLogout: handleLogout },
     h(RouteErrorBoundary, { routeKey: currentPath }, renderRoute())
   );
 }

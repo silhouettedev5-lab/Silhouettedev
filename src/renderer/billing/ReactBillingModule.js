@@ -26,6 +26,7 @@ const { buildReceiptHTML } = require("./receiptTemplate");
 const { loadBillingData, createBilling } = require("./storageClient");
 const { createDraft, updateDraft, deleteDraft: deleteDraftInStorage } = require("../drafts/storageClient");
 const { AssemblyLoader } = require("../shared/CardComponents");
+const { getCachedCompanyLogo, loadCompanyLogo: loadCachedCompanyLogo } = require("../shared/companyLogoCache");
 
 const h = React.createElement;
 const WORKFLOW_KEY = "silhouette.billing.workflow";
@@ -448,16 +449,20 @@ function DuplicateWarning({ warning, onConfirm, onCancel }) {
 }
 
 function ReceiptPreview({ order, companyProfile, inventory, electronAPI, onPrint, onCancel }) {
-  const [profile, setProfile] = React.useState(companyProfile || {});
+  const [profile, setProfile] = React.useState(() => ({ ...(companyProfile || {}), logo: (companyProfile && companyProfile.logo) || getCachedCompanyLogo() || undefined }));
+  const [logoReady, setLogoReady] = React.useState(Boolean(profile.logo));
   React.useEffect(() => {
-    setProfile(companyProfile || {});
+    setProfile((current) => ({ ...(companyProfile || {}), logo: current.logo || (companyProfile && companyProfile.logo) || getCachedCompanyLogo() }));
   }, [companyProfile]);
   React.useEffect(() => {
-    if (!order || profile.logo || !electronAPI || typeof electronAPI.loadCompanyLogo !== "function") return;
+    if (!order || profile.logo) { setLogoReady(true); return undefined; }
     let active = true;
-    electronAPI.loadCompanyLogo().then((logo) => {
-      if (active && logo) setProfile((current) => ({ ...current, logo }));
-    }).catch(() => undefined);
+    setLogoReady(false);
+    loadCachedCompanyLogo(electronAPI).then((logo) => {
+      if (!active) return;
+      if (logo) setProfile((current) => ({ ...current, logo }));
+      setLogoReady(true);
+    }).catch(() => { if (active) setLogoReady(true); });
     return () => { active = false; };
   }, [order, profile.logo, electronAPI]);
   if (!order) return null;
@@ -469,7 +474,7 @@ function ReceiptPreview({ order, companyProfile, inventory, electronAPI, onPrint
       ),
       h("iframe", { id: "receipt-preview-iframe", title: "Receipt Print Preview", srcDoc: buildReceiptHTML(order, profile, inventory) }),
       h("div", { className: "modal-footer-actions" },
-        h("button", { className: "billing-primary-action", onClick: onPrint }, "Print Receipt"),
+        h("button", { className: "billing-primary-action", onClick: onPrint, disabled: !logoReady }, logoReady ? "Print Receipt" : "Preparing Receipt..."),
         h("button", { className: "billing-secondary-action", onClick: onCancel }, "Done")
       )
     )

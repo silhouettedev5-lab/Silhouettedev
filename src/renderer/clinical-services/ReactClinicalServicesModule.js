@@ -22,6 +22,7 @@ const {
 const { AssemblyLoader } = require("../shared/CardComponents");
 const { ResponsiveTableContainer } = require("../shared/ResponsiveTableContainer");
 const { buildReceiptHTML } = require("../billing/receiptTemplate");
+const { getCachedCompanyLogo, loadCompanyLogo: loadCachedCompanyLogo } = require("../shared/companyLogoCache");
 const { CLINICAL_COMMISSION_TYPES, CLINICAL_REFERRAL_SOURCES } = require("./clinicalConfig");
 const {
   REPORT_PAGE_SIZE,
@@ -452,7 +453,23 @@ function ClinicalRecordDetailModal({ record, companyProfile, inventory, currentU
   ));
 }
 
-function ClinicalReceiptPreviewModal({ order, companyProfile, inventory, onClose }) {
+function ClinicalReceiptPreviewModal({ order, companyProfile, inventory, electronAPI, onClose }) {
+  const [profile, setProfile] = React.useState(() => ({ ...(companyProfile || {}), logo: (companyProfile && companyProfile.logo) || getCachedCompanyLogo() || undefined }));
+  const [logoReady, setLogoReady] = React.useState(Boolean(profile.logo));
+  React.useEffect(() => {
+    setProfile((current) => ({ ...(companyProfile || {}), logo: current.logo || (companyProfile && companyProfile.logo) || getCachedCompanyLogo() }));
+  }, [companyProfile]);
+  React.useEffect(() => {
+    if (!order || profile.logo) { setLogoReady(true); return undefined; }
+    let active = true;
+    setLogoReady(false);
+    loadCachedCompanyLogo(electronAPI).then((logo) => {
+      if (!active) return;
+      if (logo) setProfile((current) => ({ ...current, logo }));
+      setLogoReady(true);
+    }).catch(() => { if (active) setLogoReady(true); });
+    return () => { active = false; };
+  }, [order, profile.logo, electronAPI]);
   if (!order) return null;
   return renderPortal(h("div", { className: "modal-overlay react-fullscreen-modal receipt-preview-overlay clinical-receipt-preview-overlay", onClick: onClose },
     h("div", { className: "modal-content receipt-preview-modal records-detail-card", onClick: (event) => event.stopPropagation() },
@@ -462,11 +479,12 @@ function ClinicalReceiptPreviewModal({ order, companyProfile, inventory, onClose
       ),
       h("iframe", {
         title: "Clinical Receipt Preview",
-        srcDoc: buildReceiptHTML(order, companyProfile, inventory)
+        srcDoc: buildReceiptHTML(order, profile, inventory)
       }),
       h("button", {
         type: "button",
         className: "react-primary-button",
+        disabled: !logoReady,
         onClick: (event) => {
           event.preventDefault();
           event.stopPropagation();
@@ -476,7 +494,7 @@ function ClinicalReceiptPreviewModal({ order, companyProfile, inventory, onClose
             frame.contentWindow.print();
           }
         }
-      }, "Print")
+      }, logoReady ? "Print" : "Preparing...")
     )
   ));
 }
@@ -1047,7 +1065,7 @@ function SpecialistWorkspace({ data, specialistId, currentUser, electronAPI, onB
         if (nextRecord) setReceiptOrder(nextRecord);
       }
     }),
-    h(ClinicalReceiptPreviewModal, { order: receiptOrder, companyProfile: data.companyProfile, inventory: specialist.services || [], onClose: () => setReceiptOrder(null) }),
+    h(ClinicalReceiptPreviewModal, { order: receiptOrder, companyProfile: data.companyProfile, inventory: specialist.services || [], electronAPI, onClose: () => setReceiptOrder(null) }),
     h(DeleteClinicalBillingModal, { record: deleteTarget, onCancel: () => setDeleteTarget(null), onConfirm: confirmDeleteRecord })
   );
 }
@@ -1113,6 +1131,7 @@ function ReactClinicalServicesModule({ currentUser, electronAPI, initialData }) 
 }
 
 module.exports = {
-  ReactClinicalServicesModule
+  ReactClinicalServicesModule,
+  ClinicalReceiptPreviewModal
 };
 

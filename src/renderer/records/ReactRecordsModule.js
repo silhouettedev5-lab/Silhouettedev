@@ -20,6 +20,7 @@ const {
 const { loadRecordsData, updatePayment, deleteRecordOrder } = require("./storageClient");
 const { AssemblyLoader } = require("../shared/CardComponents");
 const { buildReceiptHTML } = require("../billing/receiptTemplate");
+const { getCachedCompanyLogo, loadCompanyLogo: loadCachedCompanyLogo } = require("../shared/companyLogoCache");
 
 const h = React.createElement;
 const RECORDS_PAGE_SIZE = 50;
@@ -268,14 +269,20 @@ function recordsDataCountSummary(data = {}) {
 }
 
 function ReceiptPreviewModal({ order, companyProfile, inventory, electronAPI, onClose }) {
-  const [profile, setProfile] = React.useState(companyProfile || {});
-  React.useEffect(() => { setProfile(companyProfile || {}); }, [companyProfile]);
+  const [profile, setProfile] = React.useState(() => ({ ...(companyProfile || {}), logo: (companyProfile && companyProfile.logo) || getCachedCompanyLogo() || undefined }));
+  const [logoReady, setLogoReady] = React.useState(Boolean(profile.logo));
   React.useEffect(() => {
-    if (!order || profile.logo || !electronAPI || typeof electronAPI.loadCompanyLogo !== "function") return;
+    setProfile((current) => ({ ...(companyProfile || {}), logo: current.logo || (companyProfile && companyProfile.logo) || getCachedCompanyLogo() }));
+  }, [companyProfile]);
+  React.useEffect(() => {
+    if (!order || profile.logo) { setLogoReady(true); return undefined; }
     let active = true;
-    electronAPI.loadCompanyLogo().then((logo) => {
-      if (active && logo) setProfile((current) => ({ ...current, logo }));
-    }).catch(() => undefined);
+    setLogoReady(false);
+    loadCachedCompanyLogo(electronAPI).then((logo) => {
+      if (!active) return;
+      if (logo) setProfile((current) => ({ ...current, logo }));
+      setLogoReady(true);
+    }).catch(() => { if (active) setLogoReady(true); });
     return () => { active = false; };
   }, [order, profile.logo, electronAPI]);
   if (!order) return null;
@@ -293,6 +300,7 @@ function ReceiptPreviewModal({ order, companyProfile, inventory, electronAPI, on
       h("button", {
         type: "button",
         className: "react-primary-button",
+        disabled: !logoReady,
         onClick: (event) => {
           event.preventDefault();
           event.stopPropagation();
@@ -302,7 +310,7 @@ function ReceiptPreviewModal({ order, companyProfile, inventory, electronAPI, on
             frame.contentWindow.print();
           }
         }
-      }, "Print")
+      }, logoReady ? "Print" : "Preparing...")
     )
   ));
 }

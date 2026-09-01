@@ -512,12 +512,15 @@ function dashboardDataCountSummary(data = {}) {
   ].join(" ");
 }
 
-function ReactDashboardModule({ currentUser, electronAPI, initialData, onNavigate }) {
+function ReactDashboardModule({ currentUser, electronAPI, initialData, appDate, onAppDateChange, onNavigate }) {
   const [data, setData] = React.useState(initialData || null);
   const [loading, setLoading] = React.useState(!initialData);
   const [refreshing, setRefreshing] = React.useState(false);
   const [error, setError] = React.useState(null);
-  const [summaryDate, setSummaryDate] = React.useState(new Date());
+  // Seed from the authoritative appDate prop (App.jsx's activeAppDate) so a
+  // previously backdated selection survives navigating away from Dashboard
+  // and back, instead of always resetting to today on remount.
+  const [summaryDate, setSummaryDate] = React.useState(() => (appDate instanceof Date && !Number.isNaN(appDate.getTime())) ? appDate : new Date());
   const [paymentMethodModal, setPaymentMethodModal] = React.useState(null);
   const [quickStatModal, setQuickStatModal] = React.useState(null);
   const [refreshCount, setRefreshCount] = React.useState(0);
@@ -621,7 +624,11 @@ function ReactDashboardModule({ currentUser, electronAPI, initialData, onNavigat
       summaryDate,
       summary: viewModel.dailyPaymentSummary,
       orders: data.orders,
-      onDateChange: (direction) => setSummaryDate((date) => changeDailySummaryDate(date, direction)),
+      onDateChange: (direction) => {
+        const next = changeDailySummaryDate(summaryDate, direction);
+        setSummaryDate(next);
+        if (typeof onAppDateChange === "function") onAppDateChange(next);
+      },
       onOpenMethod: setPaymentMethodModal
     }),
     h(QuickStatsSection, {
