@@ -4,7 +4,14 @@ function toDateString(value) {
   if (value == null || value === "") return "";
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "";
-  return date.toISOString().split("T")[0];
+  // Local calendar-day extraction (not toISOString/UTC): the clinic's
+  // business date is the local day the visit happened on, matching
+  // storage.js's toLocalDateKey. A UTC-based split shifts a locally-picked
+  // date backward by a full day in any positive-UTC-offset timezone.
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
 }
 
 function getAppDateString(appDate = new Date()) {

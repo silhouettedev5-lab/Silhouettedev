@@ -522,9 +522,18 @@ function ReactDashboardModule({ currentUser, electronAPI, initialData, onNavigat
   const [quickStatModal, setQuickStatModal] = React.useState(null);
   const [refreshCount, setRefreshCount] = React.useState(0);
   const hasLoadedRef = React.useRef(Boolean(initialData));
+  const loadRequestRef = React.useRef(0);
   const summaryDateKey = React.useMemo(() => {
     const date = new Date(summaryDate || new Date());
-    return Number.isNaN(date.getTime()) ? new Date().toISOString().slice(0, 10) : date.toISOString().slice(0, 10);
+    const safeDate = Number.isNaN(date.getTime()) ? new Date() : date;
+    // Local calendar-day key (not toISOString/UTC): summaryDate is a
+    // local-midnight Date representing the picked business day. Converting
+    // it through toISOString shifts it back a full day in any
+    // positive-UTC-offset timezone before it ever reaches storage.js.
+    const year = safeDate.getFullYear();
+    const month = String(safeDate.getMonth() + 1).padStart(2, "0");
+    const day = String(safeDate.getDate()).padStart(2, "0");
+    return `${year}-${month}-${day}`;
   }, [summaryDate]);
 
   const load = React.useCallback(async () => {
@@ -536,19 +545,23 @@ function ReactDashboardModule({ currentUser, electronAPI, initialData, onNavigat
       setLoading(false);
       return;
     }
+    const requestId = ++loadRequestRef.current;
     if (hasLoadedRef.current) setRefreshing(true);
     else setLoading(true);
     setError(null);
     try {
       const nextData = await loadDashboardData(electronAPI, { date: summaryDateKey });
+      if (requestId !== loadRequestRef.current) return;
       dashboardDebugLog(`[LOADER] Dashboard React state update requested ${dashboardDataCountSummary(nextData)}`);
       setData(nextData);
       hasLoadedRef.current = true;
     } catch (err) {
-      setError(err.message || "Unable to load dashboard data.");
+      if (requestId === loadRequestRef.current) setError(err.message || "Unable to load dashboard data.");
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (requestId === loadRequestRef.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, [electronAPI, initialData, refreshCount, summaryDateKey]);
 

@@ -170,3 +170,88 @@
 - **Schema/network status:** no schema or index change; sync remained disabled/opt-in with no engine start; no Supabase request, sync-queue scan, processing, or deletion occurred; no write to the original company database occurred (all writes/reads used the disposable clone or temporary test databases).
 - **Files changed:** `main.js`, `preload.js`, `save-worker.js`, `storage.js`, `src/renderer/analysis/ReactAnalysisModule.js`, `src/renderer/analysis/storageClient.js`, `src/renderer/billing/ReactBillingModule.js`, `src/renderer/clinical-services/ReactClinicalServicesModule.js`, `src/renderer/expenses/ReactExpensesModule.js`, `src/renderer/expenses/storageClient.js`, `src/renderer/inventory/ReactInventoryModule.js`, `src/renderer/inventory/storageClient.js`, `src/renderer/pr-management/ReactPRManagementModule.js`, `src/renderer/pr-management/storageClient.js`, `src/renderer/records/ReactRecordsModule.js`, `scripts/measure-phase7-routes.js`, `scripts/verify-phase7-analysis-equivalence.js`, this register.
 - **Phase 7 result:** **PASS** for the scoped route-payload/large-data optimization objective. Phase 6 packaged-release certification remains separately incomplete (see above) and is not affected or substituted by this checkpoint.
+
+## PHASE 7B — READ-PATH CORRECTNESS REPAIR
+
+Manual user testing after the Phase 7 checkpoint (`593d6ac`) found two correctness regressions in the optimized read paths. Both are repaired here without reverting the Phase 7 architecture. Patient identifiers below are anonymized (row counts and structural roles only); no real patient name or PID is recorded in this register, the verification scripts, or committed test fixtures.
+
+### 1. Top-bar patient search — detail loss after selection
+
+- **Trace performed:** top-bar suggestion (`HeaderPatientSearch`, `storage.searchPatients`) → click/select callback (`selectPatient` → `onSelect`) → **[no detail query existed here]** → `PatientRecordDetailModal` rendered directly from the raw suggestion object. Confirmed by reproducing the user's screenshot case: a name+PID match with all order-derived fields blank (`N/A`/`₦0.00`/"No services recorded").
+- **Root cause:** `storage.js#mapPatientSearchRow()` — used only by the lightweight autocomplete — hardcodes `services: []` for every row and, for the patient-table-sourced branch (`addPatientRows`, which SQLite ranks first and which most matches resolve to, since it queries the dedicated `patients` identity table before falling back to `orders`), the source row has no order columns at all (`{patient_id_fallback, pid, patient_name, contact, last_seen_at}`). `App.jsx` then passed this identity-only object straight into `PatientRecordDetailModal({ order })` as though it were a complete visit — there was no second, targeted query. This is why the majority of matches (patient-identity hits) showed blank detail while the minority (order-sourced hits) showed a real but still service-less order.
+- **Answers to the trace questions:** (A) yes — the suggestion was hydrated into the modal as-is. (B) no second query existed. (C) N/A (none existed). (D) historical orders do contain the needed key (see relationship audit below) — the optimized *search* query was never meant to carry it, and nothing downstream requested it. (E) N/A — `order_services` was never queried for the modal. (F) `staff_name` is a plain column on `orders`, already correctly populated by `createBilling`/migration; it was simply never selected for the modal. (G) same — plain `orders` columns (`payment_status`, `amount_paid`, `balance`, `total`), never selected for the modal.
+- **Historical key-relationship audit (disposable clone, 3,724 orders):** `orders.patient_id` is populated on 3,713/3,724 rows; the 11 unpopulated rows have both `pid` and `patient_name` empty (unreachable by any search, pre-existing test/seed rows, not a real patient). Across the whole dataset, every non-null `pid` maps to exactly one `patient_id` and vice versa (`0` divergent pairs; `0` `orders.patient_id` values without a matching `patients.id` row) — confirming the codebase's existing `patientKey()`/`createBilling` "same patient" precedence (pid first, then name+contact) is safe to reuse as-is for a history lookup. Also confirmed empirically: `pid` values can be shared by visits with **different** `patient_name` values on different dates (multiple real visits recorded under one recycled/shared PID) — this is the app's own established identity rule (a PID upsert in `createBilling` reuses the same `patient_id` regardless of name), not something this repair invented; it is exactly why per-visit `staffName`/date/services must be shown rather than assumed constant for a PID.
+- **Old query (search-only, unchanged):** `storage.searchPatients()` — patient-table-first, order-fallback, deduplicated to one lightweight row per patient. Left untouched per the explicit "keep autocomplete lightweight" requirement.
+- **New targeted query:** `storage.loadPatientHistory(identity, options)` (`storage.js`) — bounded to one patient (`LIMIT` default 25, capped 100), matched by `patient_id = ?` (preferred) `OR pid = ?` (legacy/current fallback) `OR patient_name = ?` (last-resort fallback, only when neither identifier is available), mirroring the existing `patientKey()` precedence rather than inventing a new rule. Reuses the already-correct, already-tested `mapOrderRow()` (which joins `order_services`) — no new join logic was written. Wired through the existing worker/IPC pattern (`load-patient-history` in `save-worker.js`/`main.js`, `loadPatientHistory` in `preload.js`), identical in shape to the existing `search-patients` plumbing. `App.jsx`'s `HeaderPatientSearch` is unchanged; `openPatientHistory()` in `AppShell` now calls this query only after a suggestion is selected, with its own request-token guard.
+- **UI change (minimum needed for correctness, not a redesign):** `PatientRecordDetailModal` now renders from the fetched `{ patient, visits, visitCount }` DTO instead of a raw single order, shows a loading/error/empty state instead of fabricated zeros, and — only when a patient has more than one visit — adds a compact date/time pill list to switch which visit's full detail (services, staff, payment) is displayed; every visit's services stay attached to that visit's own `order_pk`, never merged across visits. The separate `ShellUtilityPanel` calculator's own patient lookup (a pre-existing, unrelated in-memory feature) was adapted to the new modal prop contract only, with no behavior change.
+- **Historical patient equivalence result:** `scripts/verify-phase7b-patient-history.js`, run against the disposable clone with dynamically-discovered anonymous cases (never hardcoded identifiers): single-visit PID, multi-visit PID (4 visits), oldest historical PID, most-recent PID, `patientSyncId`-only lookup, name-only fallback, and an unknown identity. All 7 cases matched the authoritative `orders`/`order_services` rows exactly on visit count, per-visit services (name/category/price), staff, payment status, amount paid, balance, and total — `"pass":true`. The multi-visit case is the same structural scenario as the reported bug (one PID, several visits) and confirms no cross-visit service/staff bleed.
+
+| Case (anonymized) | Expected visits | Returned visits | Services/fields match | Result |
+| --- | --- | --- | --- | --- |
+| single-visit PID | 1 | 1 | yes | PASS |
+| multi-visit PID (4 visits) | 4 | 4 | yes | PASS |
+| oldest historical PID | 1 | 1 | yes | PASS |
+| most-recent PID | 1 | 1 | yes | PASS |
+| patientSyncId-only lookup | 1 | 1 | yes | PASS |
+| name-only fallback | 1 | 1 | yes | PASS |
+| unknown identity | 0 | 0 | yes (empty, no error) | PASS |
+
+### 2. Backdated Dashboard — wrong historical date shown
+
+- **Trace performed:** `ShellUtilityPanel` Calendar picker (`<input type="date">`, already a correct local date string) → `silhouette-date-filter` `CustomEvent` (correct) → `ReactDashboardModule#handleDateFilter` → `setSummaryDate(new Date(\`${date}T00:00:00\`))` (correct local-midnight `Date`) → **[bug]** `summaryDateKey` memo → `loadDashboardData(electronAPI, { date })` IPC → `storage.js#loadDashboardData` → `monthBounds()`/`toLocalDateKey()` (correct once given a correct string) → **[bug]** SQL boundary filters → `dashboardSummary.cards` (server) + **[bug]** client-side `dailyPaymentSummary`/`dailyTestSummary`/quick-stat patient lists (`dashboardLogic.js`, always computed from `data.orders`, never from the server DTO).
+- **Root cause (two compounding timezone bugs, evidence-based, not assumed):**
+  1. `ReactDashboardModule.js`'s `summaryDateKey` computed `date.toISOString().slice(0, 10)` on the local-midnight `summaryDate`. `toISOString()` converts to UTC first; for any positive-UTC-offset timezone (confirmed dev/runtime environment: `Africa/Lagos`, UTC+1, matching the clinic's own locale) this silently subtracts a full calendar day before the request ever leaves the renderer.
+  2. `storage.js`'s Dashboard SQL used `julianday(date) >= julianday(?) AND julianday(date) < julianday(?)` against `orders.date` (a true UTC instant, e.g. `2026-02-18T08:08:40.084Z`) and local calendar-date-string boundaries; SQLite's bare-date parsing treats those boundary strings as UTC midnight, not local midnight, so orders within the local UTC-offset window of midnight could fall in the wrong bucket.
+  3. `dashboardLogic.js`'s `toDateString()` used the same UTC `toISOString()` split for both `order.date` and `summaryDate`/`appDate` comparisons, so the client-side supplementary views (payment summary, test summary, quick-stat patient lists — none of which read `dashboardSummary.cards`) inherited the same day-shift independently of the server response.
+- **Empirical confirmation before fixing:** picking a real historical date with 65 orders, the unfixed pipeline requested `2026-01-18` instead of `2026-01-19` and the (also-unfixed) server query returned 13 orders instead of 65 — a full wrong day, not a boundary edge case. `expenses.date` is stored as a bare local `YYYY-MM-DD` string (no time component, entered directly from the Expenses date picker) and needed no change — confirmed by inspecting `expenseDomain()`, which stores `expense.date` verbatim with no `toIso()` conversion.
+- **Date field/precedence used:** the existing `orders.date` business/visit-date field, unchanged — no switch to `created_at` or any other field, and no schema change. `expenses.date`'s existing bare-local-date semantics are unchanged.
+- **Fix:** (1) `ReactDashboardModule.js#summaryDateKey` now extracts the local calendar date (`getFullYear`/`getMonth`/`getDate`), matching `storage.js#toLocalDateKey`. (2) `storage.js`'s three `orders`-table Dashboard boundary queries (`loadDashboardSummary`'s day and monthly-revenue queries, `loadDashboardData`'s orders query) now use `julianday(date, 'localtime')`, which converts the stored UTC instant to local wall-clock time before the boundary comparison; the `expenses` boundary queries were deliberately left unchanged (already-local bare dates; applying `'localtime'` there would incorrectly shift them for negative-UTC-offset installs). (3) `dashboardLogic.js#toDateString()` now uses the same local-calendar extraction, so `dailyPaymentSummary`, `dailyTestSummary`, and every quick-stat patient list stay consistent with the server-side date bucket instead of recomputing against a UTC-shifted key.
+- **Historical Dashboard equivalence results:** `scripts/verify-phase7b-dashboard-dates.js` compares the fixed `storage.loadDashboardData(date)` against an independent local-calendar-day tally computed directly from `orders`/`expenses` rows, for five dynamically-selected dates. All 5 passed on both the summary cards and the detail-order count.
+
+| Date (role) | Metric | Expected (local calc) | Dashboard DTO | Result |
+| --- | --- | --- | --- | --- |
+| busiest historical date | todaysPatients | 65 | 65 | PASS |
+| earliest historical date | todaysPatients | 1 | 1 | PASS |
+| most recent date | todaysPatients | 1 | 1 | PASS |
+| another month with data | todaysPatients | 7 | 7 | PASS |
+| zero-data date | todaysPatients | 0 | 0 | PASS |
+
+  (Each row's full card set — revenue, discounts, full payments, outstanding, outstanding-patient count, monthly revenue/expenses/profit — matched exactly, and the detail-order array length matched the expected local-day order count; only the headline metric is tabulated above for brevity.)
+- **Stale-date response protection:** `ReactDashboardModule.js#load()` had no request-token guard at all (unlike Inventory/PR/Expenses/Analysis, which already use this pattern) — an out-of-order response to a superseded date selection could have overwritten the latest one. Added the same `loadRequestRef`/`requestId` pattern already used elsewhere in the codebase; no new state-management mechanism was introduced.
+- **Date/timezone check performed:** searched Dashboard-path code for `new Date()`, `toISOString()`, UTC conversion, local-midnight construction, and SQLite `julianday()`/`datetime()` usage. Every UTC-conversion site in the Dashboard path is accounted for above; no other route's date handling was touched (Analysis's own date-range filtering was inspected only for the Phase 7 equivalence review and is unaffected by this repair).
+
+### Phase 7 architecture protection
+
+- **Patient search/detail:** autocomplete (`searchPatients`) unchanged — still returns lightweight, deduplicated identity rows only. The new detail query (`loadPatientHistory`) is scoped to exactly one patient's visits (bounded `LIMIT`), never the global `orders` collection.
+- **Dashboard:** still one SQL query/aggregation per selected date; no lifetime-orders transfer was reintroduced. Measured payload unchanged from the Phase 7 checkpoint (335 B) — this was a correctness fix, not a payload change.
+- **Records, Audit:** untouched in this checkpoint; both remain SQL-side paginated (`test:records` 13/13, `test:audit` 4/4).
+- **Inventory:** untouched; still receives `inventoryStats`, not historical orders (`test:inventory` 13/13).
+- **Analysis:** untouched; SQL aggregation intact (`test:analysis` 7/7, and the original `scripts/verify-phase7-analysis-equivalence.js` re-run clean, `"pass":true`, byte counts identical to the Phase 7 checkpoint).
+
+### Regression suite results (this checkpoint)
+
+`npm run build:react` passed. `npm run test:dashboard` 11/11, `npm run test:records` 13/13, `npm run test:inventory` 13/13, `npm run test:pr` 5/5, `npm run test:expenses` 4/4, `npm run test:settings` 5/5, `npm run test:analysis` 7/7, `npm run test:audit` 4/4 (all `node --test`). `node --test tests/clinical-services/*.test.js` 16/16. `npm run test:sync` 6/6 and `npm run test:billing` 17/17 (Electron-backed, includes the Phase 5–5G/Clinical/entity/payment/delete regression coverage, unaffected here). `scripts/measure-phase7-routes.js` re-run clean with byte counts identical to the Phase 7 checkpoint. `rg`-equivalent search of `src/renderer` for `saveData(` returned zero matches — no active React generic-persistence caller was reintroduced.
+
+### Schema / network status
+
+No schema, table, or index change — only `WHERE`-clause additions to existing columns and a SQLite `julianday(..., 'localtime')` modifier on existing date comparisons. Sync remained disabled/opt-in with no engine start; no Supabase request, sync-queue scan, processing, or deletion occurred. No write to the original company database occurred (all reads/writes used the disposable clone or temporary test databases).
+
+### Files changed
+
+`main.js`, `preload.js`, `save-worker.js`, `storage.js`, `src/renderer/App.jsx`, `src/renderer/dashboard/ReactDashboardModule.js`, `src/renderer/dashboard/dashboardLogic.js`, `scripts/verify-phase7b-patient-history.js`, `scripts/verify-phase7b-dashboard-dates.js`, this register.
+
+### Phase 7B result
+
+**PHASE 7B AUTOMATED VERIFICATION — PASS.** Both workflows verified correct against authoritative SQLite data (relational visit rows for patient history; independent local-calendar-day tallies for the Dashboard), with the full regression suite green and no Phase 7 architecture regression.
+
+**AWAITING USER MANUAL ACCEPTANCE:**
+- Historical patient report
+- Backdated Dashboard
+
+Manual acceptance checklist for the user:
+
+**TEST A — Patient search:** (1) search a known historical patient from the top bar; (2) open the patient record; (3) verify each historical visit; (4) confirm tests/services appear; (5) confirm Processed By appears; (6) confirm dates/totals/status appear correctly.
+
+**TEST B — Backdated Dashboard:** (1) choose a known historical date containing records; (2) note the expected order/revenue values from the source data; (3) backdate the app to that date via the Calendar panel; (4) open Dashboard; (5) confirm cards/records correspond to that date; (6) switch to another historical date; (7) confirm Dashboard changes to the second date.
+
+Phase 7 is not considered fully closed until the user confirms both. Stopping here — Phase 8 and cloud/multi-branch work not started.

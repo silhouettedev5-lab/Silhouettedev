@@ -446,6 +446,29 @@ function searchPatientsInWorker(query, options) {
   });
 }
 
+function loadPatientHistoryInWorker(identity, options) {
+  return new Promise((resolve, reject) => {
+    const worker = getSaveWorker();
+    const id = ++saveWorkerRequestId;
+    logPerf("Worker patient history request sent", `id=${id}`);
+    saveWorkerCallbacks.set(id, { resolve, reject });
+    worker.send({
+      type: "load-patient-history",
+      id,
+      identity: identity || {},
+      options: options || {},
+      paths: {
+        userDataPath: app.getPath("userData"),
+        legacyFilePath: getLegacyFilePath()
+      }
+    }, (error) => {
+      if (!error) return;
+      saveWorkerCallbacks.delete(id);
+      reject(error);
+    });
+  });
+}
+
 function searchInventoryInWorker(query, options) {
   return new Promise((resolve, reject) => {
     const worker = getSaveWorker();
@@ -833,6 +856,20 @@ ipcMain.handle("search-patients", async (event, query, options) => {
   } catch (error) {
     console.error("[LOAD] Patient search worker failed:", error);
     return [];
+  }
+});
+
+ipcMain.handle("load-patient-history", async (event, identity, options) => {
+  try {
+    const startedAt = Date.now();
+    logPerf("ipc load-patient-history started");
+    await flushQueuedSaveBeforeLoad();
+    const data = await loadPatientHistoryInWorker(identity || {}, options || {});
+    logPerf("ipc load-patient-history completed", `duration=${Date.now() - startedAt}ms visits=${Array.isArray(data && data.visits) ? data.visits.length : 0}`);
+    return data || { patient: null, visits: [], visitCount: 0 };
+  } catch (error) {
+    console.error("[LOAD] Patient history worker failed:", error);
+    return { patient: null, visits: [], visitCount: 0 };
   }
 });
 

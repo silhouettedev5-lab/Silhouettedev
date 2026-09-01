@@ -9,6 +9,7 @@ contextBridge.exposeInMainWorld("electronAPI", {
   loadModuleData: (moduleName, options) => ipcRenderer.invoke("load-module-data", moduleName || "", options || {}),
   loadRecordsPage: (options) => ipcRenderer.invoke("load-records-page", options || {}),
   searchPatients: (query, options) => ipcRenderer.invoke("search-patients", query || "", options || {}),
+  loadPatientHistory: (identity, options) => ipcRenderer.invoke("load-patient-history", identity || {}, options || {}),
   searchInventory: (query, options) => ipcRenderer.invoke("search-inventory", query || "", options || {}),
   updatePayment: (payload) => ipcRenderer.invoke("update-payment", payload || {}),
   mutateEntity: (payload) => ipcRenderer.invoke("mutate-entity", payload || {}),

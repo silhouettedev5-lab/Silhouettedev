@@ -144,6 +144,16 @@ process.on("message", async (message) => {
       if (process.send) process.send({ type: "load-result", id: message.id, data: Array.isArray(data) ? data : [] });
       return;
     }
+    if (message.type === "load-patient-history") {
+      const startedAt = Date.now();
+      logWorkerPerf("loadPatientHistory started", `id=${message.id}`);
+      const data = typeof store.loadPatientHistoryAsync === "function"
+        ? await store.loadPatientHistoryAsync(message.identity || {}, message.options || {})
+        : store.loadPatientHistory(message.identity || {}, message.options || {});
+      logWorkerPerf("loadPatientHistory completed", `id=${message.id} duration=${Date.now() - startedAt}ms visits=${Array.isArray(data.visits) ? data.visits.length : 0}`);
+      if (process.send) process.send({ type: "load-result", id: message.id, data: data || {} });
+      return;
+    }
     if (message.type === "search-inventory") {
       const startedAt = Date.now();
       logWorkerPerf("searchInventory started", `id=${message.id}`);

@@ -504,17 +504,28 @@ function useDebouncedValue(value, delay = 250) {
   return debounced;
 }
 
-function PatientRecordDetailModal({ order, onClose, onReceipt, nested = false }) {
-  if (!order) return null;
-  const view = buildRecordView(order);
-  const phone = order.contact || order.phone || "N/A";
+function PatientRecordDetailModal({ history, loading, error, onClose, onReceipt, nested = false }) {
+  const patient = history && history.patient;
+  const visits = history && Array.isArray(history.visits) ? history.visits : [];
+  const [selectedIndex, setSelectedIndex] = React.useState(0);
+  const identityKey = patient ? (patient.id || patient.pid || patient.patientName || "") : "";
+  React.useEffect(() => { setSelectedIndex(0); }, [identityKey]);
+  if (!history && !loading && !error) return null;
+  const activeVisit = visits[Math.min(selectedIndex, Math.max(visits.length - 1, 0))] || null;
+  const view = activeVisit ? buildRecordView(activeVisit) : null;
+  const displayName = (patient && patient.patientName) || "Patient Details";
+  const displayPid = (patient && patient.pid) || "N/A";
+  const phone = (activeVisit && (activeVisit.contact || activeVisit.phone)) || (patient && patient.contact) || "N/A";
   return h("div", { className: `modal-overlay${nested ? " shell-nested-modal" : ""}`, onClick: onClose },
     h("div", { className: "modal-content patient-modal records-detail-card", onClick: (event) => event.stopPropagation() },
       h("div", { className: "dashboard-modal-header records-modal-header" },
-        h("h3", null, view.patientName || "Patient Details"),
+        h("h3", null, displayName),
         h("button", { type: "button", className: "react-secondary-button", onClick: onClose }, "Close")
       ),
-      h("div", { className: "records-detail-grid" },
+      loading ? h("div", { className: "module-muted" }, "Loading patient history...") : null,
+      error ? h("div", { className: "module-error" }, error) : null,
+      !loading && !error && !view ? h("div", { className: "module-muted" }, `No historical visit found for PID ${displayPid}.`) : null,
+      view ? h("div", { className: "records-detail-grid" },
         h("div", null, h("strong", null, "Patient: "), view.patientName),
         h("div", null, h("strong", null, "PID: "), view.pid),
         h("div", null, h("strong", null, "Phone: "), phone),
@@ -524,8 +535,20 @@ function PatientRecordDetailModal({ order, onClose, onReceipt, nested = false })
         h("div", null, h("strong", null, "Processed By: "), view.staffName),
         h("div", null, h("strong", null, "Payment Status: "), view.paymentStatus),
         h("div", null, h("strong", null, "Transaction Status: "), view.status)
-      ),
-      h("section", null,
+      ) : null,
+      view && visits.length > 1 ? h("div", { className: "patient-visit-history" },
+        h("strong", null, `Visit History (${visits.length}${history.visitCount > visits.length ? `+, showing ${visits.length}` : ""}): `),
+        visits.map((visit, index) => {
+          const visitView = buildRecordView(visit);
+          return h("button", {
+            key: visit.id || index,
+            type: "button",
+            className: `react-secondary-button patient-visit-pill${index === selectedIndex ? " active" : ""}`,
+            onClick: () => setSelectedIndex(index)
+          }, `${visitView.date} ${visitView.time}`);
+        })
+      ) : null,
+      view ? h("section", null,
         h("h4", null, "Services"),
         h("div", { className: "records-service-list patient-service-list" },
           view.services.length ? view.services.map((service, index) => h("div", { key: `${service.name}-${index}` },
@@ -533,19 +556,19 @@ function PatientRecordDetailModal({ order, onClose, onReceipt, nested = false })
             h("strong", null, formatCurrency(service.price || 0))
           )) : h("p", null, "No services recorded.")
         )
-      ),
-      h("section", { className: "records-payment-box" },
+      ) : null,
+      view ? h("section", { className: "records-payment-box" },
         h("h4", null, "Payment Summary"),
         h("div", null, h("span", null, "Total Bill:"), h("strong", null, formatCurrency(view.total))),
         h("div", null, h("span", null, "Discount:"), h("strong", null, formatCurrency(view.discount))),
         h("div", null, h("span", null, "Payment Method:"), h("strong", null, view.paymentMethod)),
         h("div", null, h("span", null, "Amount Paid:"), h("strong", null, formatCurrency(view.amountPaid))),
         h("div", null, h("span", null, "Balance:"), h("strong", null, formatCurrency(view.balance)))
-      ),
-      h("div", { className: "modal-footer-actions" },
-        h("button", { type: "button", className: "react-secondary-button", onClick: () => onReceipt(order) }, "View Receipt"),
-        h("button", { type: "button", className: "react-primary-button", onClick: () => onReceipt(order) }, "Print Receipt")
-      )
+      ) : null,
+      view ? h("div", { className: "modal-footer-actions" },
+        h("button", { type: "button", className: "react-secondary-button", onClick: () => onReceipt(activeVisit) }, "View Receipt"),
+        h("button", { type: "button", className: "react-primary-button", onClick: () => onReceipt(activeVisit) }, "Print Receipt")
+      ) : null
     )
   );
 }
@@ -817,7 +840,12 @@ function ShellUtilityPanel({ type, appData, electronAPI, onClose, onNavigate }) 
           ))
         )
       ) : null,
-      h(PatientRecordDetailModal, { order: selectedOrder, nested: true, onClose: () => setSelectedOrder(null), onReceipt: setReceiptOrder }),
+      h(PatientRecordDetailModal, {
+        history: selectedOrder ? { patient: { patientName: selectedOrder.patientName, pid: selectedOrder.pid }, visits: [selectedOrder], visitCount: 1 } : null,
+        nested: true,
+        onClose: () => setSelectedOrder(null),
+        onReceipt: setReceiptOrder
+      }),
       receiptOrder ? h("div", { className: "modal-overlay shell-nested-modal", onClick: () => setReceiptOrder(null) },
         h("div", { className: "modal-content receipt-modal", onClick: (event) => event.stopPropagation() },
           h("div", { className: "dashboard-modal-header" },
@@ -1059,7 +1087,43 @@ function AppShell({ currentPath, currentUser, appData, onNavigate, onLogout, chi
   const [drawerOpen, setDrawerOpen] = React.useState(false);
   const [panel, setPanel] = React.useState(null);
   const [headerPatient, setHeaderPatient] = React.useState(null);
+  const [headerPatientLoading, setHeaderPatientLoading] = React.useState(false);
+  const [headerPatientError, setHeaderPatientError] = React.useState(null);
+  const headerPatientRequestRef = React.useRef(0);
   const [headerReceipt, setHeaderReceipt] = React.useState(null);
+
+  function openPatientHistory(patient) {
+    const requestId = ++headerPatientRequestRef.current;
+    setHeaderPatientError(null);
+    setHeaderPatientLoading(true);
+    setHeaderPatient({
+      patient: { patientName: patient && patient.patientName, pid: patient && patient.pid },
+      visits: [],
+      visitCount: 0
+    });
+    const api = window.electronAPI;
+    if (!api || typeof api.loadPatientHistory !== "function") {
+      setHeaderPatientLoading(false);
+      setHeaderPatientError("Patient history is unavailable.");
+      return;
+    }
+    api.loadPatientHistory({
+      patientSyncId: (patient && patient.patientSyncId) || null,
+      pid: (patient && patient.pid) || null,
+      patientName: (patient && patient.patientName) || null
+    }).then((result) => {
+      if (requestId !== headerPatientRequestRef.current) return;
+      const visits = result && Array.isArray(result.visits) ? result.visits : [];
+      const resolvedPatient = (result && result.patient) || { patientName: patient && patient.patientName, pid: patient && patient.pid };
+      setHeaderPatient({ patient: resolvedPatient, visits, visitCount: (result && result.visitCount) || visits.length });
+    }).catch((error) => {
+      if (requestId !== headerPatientRequestRef.current) return;
+      console.error("[PATIENT HISTORY] Unable to load patient history:", error);
+      setHeaderPatientError("Unable to load this patient's history.");
+    }).finally(() => {
+      if (requestId === headerPatientRequestRef.current) setHeaderPatientLoading(false);
+    });
+  }
   const [closeConfirmOpen, setCloseConfirmOpen] = React.useState(false);
   const [draftCount, setDraftCount] = React.useState(() => appData && Array.isArray(appData.drafts) ? appData.drafts.length : 0);
   const routes = ROUTES.filter((route) => route.path !== "/legacy");
@@ -1184,7 +1248,7 @@ function AppShell({ currentPath, currentUser, appData, onNavigate, onLogout, chi
           }, "\u2630"),
           h("button", { className: "shell-action-button calculator-button", type: "button", onClick: () => setPanel("calculator"), "aria-label": "Open test price calculator" }, "\u{1F9EE}")
         ),
-        h(HeaderPatientSearch, { onSelect: setHeaderPatient }),
+        h(HeaderPatientSearch, { onSelect: openPatientHistory }),
         h("div", { className: "react-shell-actions" },
           h("button", { className: "shell-action-button clinical-services-button", type: "button", onClick: () => onNavigate("/clinical-services"), "aria-label": "Clinical Services", title: "Clinical Services" }, "\u{1FA7A}"),
           h("div", { className: "shell-date-time" },
@@ -1195,7 +1259,13 @@ function AppShell({ currentPath, currentUser, appData, onNavigate, onLogout, chi
       ),
       h("main", { className: "react-shell-main" }, children)
     ),
-    h(PatientRecordDetailModal, { order: headerPatient, onClose: () => setHeaderPatient(null), onReceipt: setHeaderReceipt }),
+    h(PatientRecordDetailModal, {
+      history: headerPatient,
+      loading: headerPatientLoading,
+      error: headerPatientError,
+      onClose: () => { setHeaderPatient(null); setHeaderPatientError(null); },
+      onReceipt: setHeaderReceipt
+    }),
     headerReceipt ? h("div", { className: "modal-overlay", onClick: () => setHeaderReceipt(null) },
       h("div", { className: "modal-content receipt-modal", onClick: (event) => event.stopPropagation() },
         h("div", { className: "dashboard-modal-header" },

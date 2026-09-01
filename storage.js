@@ -1367,12 +1367,12 @@ function createStorage({ userDataPath, legacyFilePath }) {
         COALESCE(SUM(balance), 0) AS outstanding,
         COALESCE(SUM(CASE WHEN payment_status = 'installment' AND balance > 0 THEN 1 ELSE 0 END), 0) AS outstanding_patients
       FROM orders
-      WHERE julianday(date) >= julianday(?) AND julianday(date) < julianday(?)
+      WHERE julianday(date, 'localtime') >= julianday(?) AND julianday(date, 'localtime') < julianday(?)
     `).get(bounds.selectedDate, bounds.nextDate);
     const monthlyRevenue = d.prepare(`
       SELECT COALESCE(SUM(total), 0) AS value
       FROM orders
-      WHERE julianday(date) >= julianday(?) AND julianday(date) < julianday(?)
+      WHERE julianday(date, 'localtime') >= julianday(?) AND julianday(date, 'localtime') < julianday(?)
     `).get(bounds.monthStart, bounds.nextMonthStart).value;
     const expenses = d.prepare(`
       SELECT
@@ -1412,7 +1412,7 @@ function createStorage({ userDataPath, legacyFilePath }) {
     const serviceStmt = d.prepare('SELECT * FROM order_services WHERE order_pk = ? ORDER BY line_index');
     const orders = d.prepare(`
       SELECT * FROM orders
-      WHERE julianday(date) >= julianday(?) AND julianday(date) < julianday(?)
+      WHERE julianday(date, 'localtime') >= julianday(?) AND julianday(date, 'localtime') < julianday(?)
       ORDER BY date DESC, time DESC, record_order DESC
     `).all(bounds.selectedDate, bounds.nextDate).map((row) => mapOrderRow(row, serviceStmt));
     const dashboardSummary = loadDashboardSummary(d, bounds);
@@ -1556,6 +1556,76 @@ function createStorage({ userDataPath, legacyFilePath }) {
         } catch (err) {
           console.error('[STORAGE] Failed to search patients:', err.message);
           resolve([]);
+        }
+      });
+    });
+  }
+
+  // Targeted patient-detail lookup used only after the user selects one
+  // autocomplete result. Autocomplete stays lightweight (searchPatients);
+  // this returns the full relational visit history for exactly one patient,
+  // never the global orders collection. Identity precedence mirrors the
+  // existing patientKey()/createBilling patient-match rule used elsewhere:
+  // prefer the relational patient_id, then the legacy pid, then name, so a
+  // historical order missing the newer patient_id column is not dropped.
+  function loadPatientHistory(identity = {}, options = {}) {
+    const startedAt = Date.now();
+    ensureInitialized();
+    const patientId = textOrNull(identity.patientSyncId || identity.id);
+    const pid = textOrNull(identity.pid);
+    const patientName = textOrNull(identity.patientName);
+    if (!Database) {
+      const legacyData = loadFromLegacyFile();
+      const visits = (Array.isArray(legacyData.orders) ? legacyData.orders : [])
+        .filter((order) => {
+          if (patientId && String(order.patientSyncId || '') === patientId) return true;
+          if (pid && String(order.pid || '') === pid) return true;
+          if (!patientId && !pid && patientName && String(order.patientName || '') === patientName) return true;
+          return false;
+        })
+        .sort((a, b) => String(b.date || '').localeCompare(String(a.date || ''))
+          || String(b.time || '').localeCompare(String(a.time || '')));
+      const patient = visits[0]
+        ? { id: visits[0].patientSyncId || null, pid: visits[0].pid, patientName: visits[0].patientName, contact: visits[0].contact || visits[0].phone || null }
+        : (patientName ? { id: patientId, pid: pid || '', patientName, contact: null } : null);
+      return { patient, visits, visitCount: visits.length };
+    }
+
+    const d = openDb();
+    const serviceStmt = d.prepare('SELECT * FROM order_services WHERE order_pk = ? ORDER BY line_index');
+    const clauses = [];
+    const params = [];
+    if (patientId) { clauses.push('patient_id = ?'); params.push(patientId); }
+    if (pid) { clauses.push('pid = ?'); params.push(pid); }
+    if (!clauses.length && patientName) { clauses.push('patient_name = ?'); params.push(patientName); }
+    if (!clauses.length) return { patient: null, visits: [], visitCount: 0 };
+
+    const whereSql = `WHERE ${clauses.join(' OR ')}`;
+    const limit = Math.max(1, Math.min(Number(options.limit) || 25, 100));
+    const rows = d.prepare(`SELECT * FROM orders ${whereSql} ORDER BY date DESC, time DESC, record_order DESC LIMIT ?`).all(...params, limit);
+    const visits = rows.map((row) => mapOrderRow(row, serviceStmt));
+    const totalCount = Number(d.prepare(`SELECT COUNT(*) AS count FROM orders ${whereSql}`).get(...params).count || 0);
+
+    let patientRow = patientId ? d.prepare('SELECT * FROM patients WHERE id = ?').get(patientId) : null;
+    if (!patientRow && pid) patientRow = d.prepare('SELECT * FROM patients WHERE pid = ? ORDER BY last_seen_at DESC LIMIT 1').get(pid);
+    const patient = patientRow
+      ? { id: patientRow.id, pid: patientRow.pid, patientName: patientRow.patient_name, contact: patientRow.contact }
+      : (visits[0]
+        ? { id: patientId, pid: visits[0].pid, patientName: visits[0].patientName, contact: null }
+        : (patientName ? { id: patientId, pid: pid || '', patientName, contact: null } : null));
+
+    logPerf(`[PERF] storage.loadPatientHistory completed: ${Date.now() - startedAt}ms visits=${visits.length} totalCount=${totalCount}`);
+    return { patient, visits, visitCount: totalCount };
+  }
+
+  function loadPatientHistoryAsync(identity = {}, options = {}) {
+    return new Promise((resolve) => {
+      setImmediate(() => {
+        try {
+          resolve(loadPatientHistory(identity, options));
+        } catch (err) {
+          console.error('[STORAGE] Failed to load patient history:', err.message);
+          resolve({ patient: null, visits: [], visitCount: 0 });
         }
       });
     });
@@ -4618,6 +4688,8 @@ function createStorage({ userDataPath, legacyFilePath }) {
     mutateClinicalServices,
     searchPatients,
     searchPatientsAsync,
+    loadPatientHistory,
+    loadPatientHistoryAsync,
     searchInventory,
     searchInventoryAsync,
     loadRecordsPage,
