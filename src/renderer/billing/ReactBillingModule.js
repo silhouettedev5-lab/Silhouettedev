@@ -447,7 +447,19 @@ function DuplicateWarning({ warning, onConfirm, onCancel }) {
   ));
 }
 
-function ReceiptPreview({ order, companyProfile, inventory, onPrint, onCancel }) {
+function ReceiptPreview({ order, companyProfile, inventory, electronAPI, onPrint, onCancel }) {
+  const [profile, setProfile] = React.useState(companyProfile || {});
+  React.useEffect(() => {
+    setProfile(companyProfile || {});
+  }, [companyProfile]);
+  React.useEffect(() => {
+    if (!order || profile.logo || !electronAPI || typeof electronAPI.loadCompanyLogo !== "function") return;
+    let active = true;
+    electronAPI.loadCompanyLogo().then((logo) => {
+      if (active && logo) setProfile((current) => ({ ...current, logo }));
+    }).catch(() => undefined);
+    return () => { active = false; };
+  }, [order, profile.logo, electronAPI]);
   if (!order) return null;
   return renderPortal(h("div", { className: "modal-overlay react-fullscreen-modal", onClick: onCancel },
     h("div", { className: "modal-content module-modal billing-print-modal billing-react-card-modal", onClick: (event) => event.stopPropagation() },
@@ -455,7 +467,7 @@ function ReceiptPreview({ order, companyProfile, inventory, onPrint, onCancel })
         h("span", { className: "billing-modal-icon" }, h(Icon, { name: "receipt" })),
         h("div", null, h("h3", null, "Print Receipt"), h("p", null, "Patient billing was saved. Print or close this receipt preview to continue."))
       ),
-      h("iframe", { id: "receipt-preview-iframe", title: "Receipt Print Preview", srcDoc: buildReceiptHTML(order, companyProfile, inventory) }),
+      h("iframe", { id: "receipt-preview-iframe", title: "Receipt Print Preview", srcDoc: buildReceiptHTML(order, profile, inventory) }),
       h("div", { className: "modal-footer-actions" },
         h("button", { className: "billing-primary-action", onClick: onPrint }, "Print Receipt"),
         h("button", { className: "billing-secondary-action", onClick: onCancel }, "Done")
@@ -804,7 +816,7 @@ function BillingModule({ currentUser, electronAPI, initialData, onComplete, onNa
       step === 2 ? h(ServiceSelectionStep, { billingData, inventory: data.inventory, vipMode, onChange: patchBillingData, onToggleVip: () => setVipMode((value) => !value), onBack: () => setStep(1), onNext: () => { setStep(3); }, onCancel: resetWorkflow }) : null,
       step === 3 ? h(PaymentStep, { billingData, companyProfile: data.companyProfile, onChange: (next) => setBillingData(ensureBillingDataShape(next, currentUser)), onBack: () => setStep(2), onSubmit: () => submitBilling(false), onCancel: resetWorkflow, isSubmitting, submitError }) : null,
       h(DuplicateWarning, { warning: duplicateWarning, onConfirm: () => { setDuplicateOverrideConfirmed(true); setDuplicateWarning(null); submitBilling(true); }, onCancel: () => setDuplicateWarning(null) }),
-      h(ReceiptPreview, { order: receiptOrder, companyProfile: data.companyProfile, inventory: data.inventory, onPrint: printReceiptAndFinish, onCancel: finishCompletedBilling }),
+      h(ReceiptPreview, { order: receiptOrder, companyProfile: data.companyProfile, inventory: data.inventory, electronAPI, onPrint: printReceiptAndFinish, onCancel: finishCompletedBilling }),
       h(BillingSuccessPopup, { visible: successVisible }),
       draftError ? h("div", { className: "module-error", role: "alert" }, draftError) : null,
       referralModal ? h(ReferralQuickAddModal, { type: referralModal, billingData, onClose: () => setReferralModal(null), onSave: referralModal === "pr" ? saveQuickPR : saveQuickHospital }) : null,

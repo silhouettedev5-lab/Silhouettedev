@@ -191,7 +191,7 @@ process.on("message", async (message) => {
     if (message.type === "load-analysis-data") {
       const startedAt = Date.now();
       logWorkerPerf("loadAnalysisData started", `id=${message.id}`);
-      const data = typeof store.loadAnalysisDataAsync === "function" ? await store.loadAnalysisDataAsync() : store.loadAnalysisData();
+      const data = typeof store.loadAnalysisDataAsync === "function" ? await store.loadAnalysisDataAsync(message.options || {}) : store.loadAnalysisData(message.options || {});
       logWorkerPerf("loadAnalysisData completed", `id=${message.id} duration=${Date.now() - startedAt}ms orders=${Array.isArray(data.orders) ? data.orders.length : 0} auditLog=${Array.isArray(data.auditLog) ? data.auditLog.length : 0}`);
       if (process.send) process.send({ type: "load-result", id: message.id, data: data || {} });
       return;

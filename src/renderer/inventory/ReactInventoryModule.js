@@ -295,7 +295,7 @@ function ReactInventoryModule({ currentUser, electronAPI, initialData, appDate =
     else setLoading(true);
     setError(null);
     try {
-      const nextData = await loadInventoryData(electronAPI);
+      const nextData = await loadInventoryData(electronAPI, { date: appDate });
       if (requestId !== loadRequestRef.current) return;
       console.info(`[LOADER] Inventory React state update requested ${inventoryDataCountSummary(nextData)}`);
       setData(nextData);
@@ -312,7 +312,7 @@ function ReactInventoryModule({ currentUser, electronAPI, initialData, appDate =
 
   React.useEffect(() => {
     load();
-  }, []);
+  }, [appDate]);
 
   React.useEffect(() => {
     if (!data) return;
@@ -394,7 +394,13 @@ function ReactInventoryModule({ currentUser, electronAPI, initialData, appDate =
   const filteredInventory = filterInventory(data.inventory, filters);
   console.info(`[LOADER] Inventory post-load filter sourceRows=${Array.isArray(data.inventory) ? data.inventory.length : 0} displayedRows=${filteredInventory.length} filters=${JSON.stringify(filters)}`);
   const categories = getInventoryCategories(data.inventory);
-  const stats = calculateInventoryStats(data.inventory, data.orders, appDate);
+  const stats = data.inventoryStats
+    ? {
+      ...data.inventoryStats,
+      totalTests: (data.inventory || []).length,
+      totalCategories: getInventoryCategories(data.inventory).length
+    }
+    : calculateInventoryStats(data.inventory, data.orders, appDate);
 
   function openInventoryPreview(type = "html") {
     const source = filteredInventory.length ? filteredInventory : data.inventory;

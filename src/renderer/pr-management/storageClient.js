@@ -5,10 +5,10 @@ function getElectronAPI(electronAPI = globalThis.window && globalThis.window.ele
   return electronAPI;
 }
 
-async function loadPRData(electronAPI) {
+async function loadPRData(electronAPI, options = {}) {
   const api = getElectronAPI(electronAPI);
   const data = typeof api.loadModuleData === "function"
-    ? await api.loadModuleData("pr-management")
+    ? await api.loadModuleData("pr-management", { date: options.date })
     : await api.loadData();
   return {
     users: data.users || [],
@@ -17,6 +17,8 @@ async function loadPRData(electronAPI) {
     drafts: data.drafts || [],
     orders: data.orders || [],
     auditLog: data.auditLog || [],
+    prStats: data.prStats || null,
+    referralCounts: data.referralCounts || {},
     companyProfile: data.companyProfile || {},
     moduleData: data.moduleData === true,
     moduleName: data.moduleName || "pr-management",

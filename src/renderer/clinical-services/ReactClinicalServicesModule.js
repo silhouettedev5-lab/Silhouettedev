@@ -481,7 +481,7 @@ function ClinicalReceiptPreviewModal({ order, companyProfile, inventory, onClose
   ));
 }
 
-function ClinicalBilling({ data, specialist, currentUser, onCommit }) {
+function ClinicalBilling({ data, specialist, currentUser, electronAPI, onCommit }) {
   const restored = React.useMemo(() => readWorkflowState(specialist.id, currentUser), [specialist.id]);
   const initialBilling = React.useMemo(() => ({
     ...createDefaultBillingData(currentUser),
@@ -600,7 +600,7 @@ function ClinicalBilling({ data, specialist, currentUser, onCommit }) {
         h(PaymentStep, { billingData, companyProfile: data.companyProfile, onChange: (next) => setBillingData(ensureBillingDataShape(next, currentUser)), onBack: () => setStep(2), onSubmit: () => submitBilling(false), onCancel: resetWorkflow })
       ) : null,
       h(DuplicateWarning, { warning: duplicateWarning, onConfirm: () => { setDuplicateOverrideConfirmed(true); setDuplicateWarning(null); submitBilling(true); }, onCancel: () => setDuplicateWarning(null) }),
-      h(ReceiptPreview, { order: receiptOrder, companyProfile: data.companyProfile, inventory: specialist.services || [], onPrint: printReceiptAndFinish, onCancel: finishCompletedBilling }),
+      h(ReceiptPreview, { order: receiptOrder, companyProfile: data.companyProfile, inventory: specialist.services || [], electronAPI, onPrint: printReceiptAndFinish, onCancel: finishCompletedBilling }),
       h(BillingSuccessPopup, { visible: successVisible }),
       draftModalOpen ? h("div", { className: "modal-overlay react-fullscreen-modal", onClick: () => setDraftModalOpen(false) },
         h("div", { className: "modal-content draft-load-card", onClick: (event) => event.stopPropagation() },
@@ -1013,7 +1013,7 @@ function SpecialistWorkspace({ data, specialistId, currentUser, electronAPI, onB
       ["dashboard", "billing", "services", "reports", "analytics"].map((item) => h("button", { key: item, type: "button", className: tab === item ? "active" : "", onClick: () => setTab(item) }, item.charAt(0).toUpperCase() + item.slice(1)))
     ),
     tab === "dashboard" ? h(SpecialistDashboard, { specialist, records }) : null,
-    tab === "billing" ? h(ClinicalBilling, { data, specialist, currentUser, onCommit }) : null,
+    tab === "billing" ? h(ClinicalBilling, { data, specialist, currentUser, electronAPI, onCommit }) : null,
     tab === "services" ? h(SpecialistServicesManager, { data, specialist, onCommit }) : null,
     tab === "reports" ? h(ClinicalReports, {
       records,

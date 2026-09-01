@@ -267,9 +267,19 @@ function recordsDataCountSummary(data = {}) {
   ].join(" ");
 }
 
-function ReceiptPreviewModal({ order, companyProfile, inventory, onClose }) {
+function ReceiptPreviewModal({ order, companyProfile, inventory, electronAPI, onClose }) {
+  const [profile, setProfile] = React.useState(companyProfile || {});
+  React.useEffect(() => { setProfile(companyProfile || {}); }, [companyProfile]);
+  React.useEffect(() => {
+    if (!order || profile.logo || !electronAPI || typeof electronAPI.loadCompanyLogo !== "function") return;
+    let active = true;
+    electronAPI.loadCompanyLogo().then((logo) => {
+      if (active && logo) setProfile((current) => ({ ...current, logo }));
+    }).catch(() => undefined);
+    return () => { active = false; };
+  }, [order, profile.logo, electronAPI]);
   if (!order) return null;
-  const receipt = buildReceiptViewModel(order, companyProfile, inventory);
+  const receipt = buildReceiptViewModel(order, profile, inventory);
   return renderPortal(h("div", { className: "modal-overlay react-fullscreen-modal receipt-preview-overlay", onClick: onClose },
     h("div", { className: "modal-content receipt-preview-modal records-detail-card", onClick: (event) => event.stopPropagation() },
       h("div", { className: "records-modal-header dashboard-modal-header" },
@@ -629,6 +639,7 @@ function ReactRecordsModule({ currentUser, electronAPI, initialData, appDate = n
       order: receiptOrder,
       companyProfile: safeData.companyProfile,
       inventory: Array.isArray(safeData.inventory) ? safeData.inventory : [],
+      electronAPI,
       onClose: () => setReceiptOrder(null)
     }),
     exportPreview ? h(ExportPreviewModal, {

@@ -5,7 +5,6 @@ const ReactDOM = require("react-dom");
 const {
   addRowNumbers,
   appendAuditLog,
-  calculatePRStats,
   canManagePR,
   createPRContact,
   deletePRContact,
@@ -29,16 +28,16 @@ function escapeCsv(value) {
   return `"${String(value ?? "").replace(/"/g, '""')}"`;
 }
 
-function buildPRCsv(prList = [], orders = []) {
+function buildPRCsv(prList = [], referralCounts = {}) {
   return [
     ["PR Name", "Phone", "Assigned Hospital", "Total Referrals"].map(escapeCsv).join(","),
-    ...(prList || []).map((pr) => [pr.name, pr.phone, pr.hospital || "", (orders || []).filter((order) => order.referredBy === pr.name).length].map(escapeCsv).join(","))
+    ...(prList || []).map((pr) => [pr.name, pr.phone, pr.hospital || "", Number(referralCounts[pr.name] || 0)].map(escapeCsv).join(","))
   ].join("\n");
 }
 
-function buildPRReportHtml(prList = [], hospitals = [], orders = [], reportDate = new Date().toISOString().slice(0, 10)) {
+function buildPRReportHtml(prList = [], hospitals = [], referralCounts = {}, reportDate = new Date().toISOString().slice(0, 10)) {
   const rows = [...(prList || [])].sort((a, b) => String(a.hospital || "").localeCompare(String(b.hospital || "")) || String(a.name || "").localeCompare(String(b.name || "")));
-  return `<!doctype html><html><head><title>PR Agent Report</title><style>body{font-family:Arial,sans-serif;color:#111827}.section{margin-bottom:20px}table{width:100%;border-collapse:collapse}th,td{border:1px solid #d1d5db;padding:8px;text-align:left}th{background:#eff6ff}</style></head><body><h1>PR Agent Report</h1><p>Report date: <strong>${reportDate}</strong></p><div class="section"><h2>Assigned Hospitals</h2><table><thead><tr><th>Hospital</th><th>PR Agents</th><th>Count</th></tr></thead><tbody>${hospitals.map((hospital) => `<tr><td>${hospital.hospital}</td><td>${hospital.prs.map((pr) => pr.name).join(", ")}</td><td>${hospital.prs.length}</td></tr>`).join("")}</tbody></table></div><div class="section"><h2>Full PR List</h2><table><thead><tr><th>PR Name</th><th>Phone</th><th>Assigned Hospital</th><th>Total Referrals</th></tr></thead><tbody>${rows.map((pr) => `<tr><td>${pr.name || ""}</td><td>${pr.phone || ""}</td><td>${pr.hospital || ""}</td><td>${(orders || []).filter((order) => order.referredBy === pr.name).length}</td></tr>`).join("")}</tbody></table></div></body></html>`;
+  return `<!doctype html><html><head><title>PR Agent Report</title><style>body{font-family:Arial,sans-serif;color:#111827}.section{margin-bottom:20px}table{width:100%;border-collapse:collapse}th,td{border:1px solid #d1d5db;padding:8px;text-align:left}th{background:#eff6ff}</style></head><body><h1>PR Agent Report</h1><p>Report date: <strong>${reportDate}</strong></p><div class="section"><h2>Assigned Hospitals</h2><table><thead><tr><th>Hospital</th><th>PR Agents</th><th>Count</th></tr></thead><tbody>${hospitals.map((hospital) => `<tr><td>${hospital.hospital}</td><td>${hospital.prs.map((pr) => pr.name).join(", ")}</td><td>${hospital.prs.length}</td></tr>`).join("")}</tbody></table></div><div class="section"><h2>Full PR List</h2><table><thead><tr><th>PR Name</th><th>Phone</th><th>Assigned Hospital</th><th>Total Referrals</th></tr></thead><tbody>${rows.map((pr) => `<tr><td>${pr.name || ""}</td><td>${pr.phone || ""}</td><td>${pr.hospital || ""}</td><td>${Number(referralCounts[pr.name] || 0)}</td></tr>`).join("")}</tbody></table></div></body></html>`;
 }
 
 function downloadTextFile(name, content, type = "text/csv") {
@@ -139,7 +138,7 @@ function ReactPRManagementModule({ currentUser, electronAPI, initialData, appDat
     else setLoading(true);
     setError(null);
     try {
-      const nextData = await loadPRData(electronAPI);
+      const nextData = await loadPRData(electronAPI, { date: appDate });
       if (requestId !== loadRequestRef.current) return;
       setData(nextData);
       hasLoadedRef.current = true;
@@ -153,7 +152,7 @@ function ReactPRManagementModule({ currentUser, electronAPI, initialData, appDat
     }
   }
 
-  React.useEffect(() => { load(); }, []);
+  React.useEffect(() => { load(); }, [appDate]);
 
   async function persist(result) {
     const operation = String(result.audit?.action || "").startsWith("CREATE") ? "create" : String(result.audit?.action || "").startsWith("DELETE") ? "delete" : "update";
@@ -161,9 +160,13 @@ function ReactPRManagementModule({ currentUser, electronAPI, initialData, appDat
     if (!saved || saved.success === false) throw new Error(saved?.error || "Unable to save PR changes.");
     const nextData = { ...data, prList: result.prList, auditLog: appendAuditLog(data.auditLog, result.audit, user) };
     setData(nextData);
+    // Reload only this route's compact metrics so counts and top-agent cards
+    // remain authoritative after a PR mutation without reintroducing orders.
+    const refreshed = await loadPRData(electronAPI, { date: appDate });
+    setData(refreshed);
     if (typeof window !== "undefined") {
-      window.SilhouetteReactData = nextData;
-      window.dispatchEvent(new CustomEvent("silhouette-data-updated", { detail: { data: nextData } }));
+      window.SilhouetteReactData = refreshed;
+      window.dispatchEvent(new CustomEvent("silhouette-data-updated", { detail: { data: refreshed } }));
     }
   }
 
@@ -195,7 +198,7 @@ function ReactPRManagementModule({ currentUser, electronAPI, initialData, appDat
   if (error && !data) return h("section", { className: "react-placeholder-view" }, h("h2", null, "PR Management"), h("p", null, error), h("button", { className: "react-secondary-button", onClick: () => setError(null) }, "Dismiss"));
   if (!canManagePR(user)) return h("section", { className: "react-placeholder-view" }, h("h2", null, "PR Management"), h("p", null, "Access Denied: You do not have permission to manage PR."));
 
-  const stats = calculatePRStats(data.prList, data.orders, appDate);
+  const stats = data.prStats || { totalAgents: data.prList.length, activeAgents: 0, inactiveAgents: data.prList.length, topTodayCount: 0, topTodayName: "N/A", topYearName: "N/A", topYearCount: 0, topHospitalTodayCount: 0, topHospitalTodayName: "N/A", topHospitalYearName: "N/A", topHospitalYearCount: 0 };
   const hospitals = getHospitalGroups(data.prList);
   const filtered = addRowNumbers(filterPRContacts(data.prList, filters), "name");
 
@@ -204,14 +207,14 @@ function ReactPRManagementModule({ currentUser, electronAPI, initialData, appDat
     setExportPreview({
       name,
       type,
-      content: buildPRCsv(filtered.length ? filtered : data.prList, data.orders)
+      content: buildPRCsv(filtered.length ? filtered : data.prList, data.referralCounts)
     });
   }
   function openPRPreview() {
     setExportPreview({
       name: `pr_agents_${reportDate}.html`,
       type: "text/html",
-      content: buildPRReportHtml(filtered.length ? filtered : data.prList, hospitals, data.orders, reportDate)
+      content: buildPRReportHtml(filtered.length ? filtered : data.prList, hospitals, data.referralCounts, reportDate)
     });
   }
 
@@ -260,7 +263,7 @@ function ReactPRManagementModule({ currentUser, electronAPI, initialData, appDat
         h(ResponsiveTableContainer, { label: "PR contacts table" }, h("table", { className: "module-table" },
           h("thead", null, h("tr", null, h("th", null, "PR Name"), h("th", null, "Contact Phone"), h("th", null, "Hospital"), h("th", null, "Total Referrals"), h("th", null, "Actions"))),
           h("tbody", null, filtered.map((pr) => {
-            const referralCount = (data.orders || []).filter((order) => order.referredBy === pr.name).length;
+            const referralCount = Number((data.referralCounts || {})[pr.name] || 0);
             return h("tr", { key: pr.id },
               h("td", null, h("strong", null, pr.displayLabel)),
               h("td", null, pr.phone),

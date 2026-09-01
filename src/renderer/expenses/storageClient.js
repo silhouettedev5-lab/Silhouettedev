@@ -14,6 +14,7 @@ function normalizeData(data = {}) {
     orders: data.orders || [],
     expenses: data.expenses || [],
     auditLog: data.auditLog || [],
+    expenseAnalytics: data.expenseAnalytics || null,
     companyProfile: data.companyProfile || {},
     moduleData: data.moduleData === true,
     moduleName: data.moduleName || "expenses",
@@ -21,10 +22,10 @@ function normalizeData(data = {}) {
   };
 }
 
-async function loadExpenseData(electronAPI) {
+async function loadExpenseData(electronAPI, options = {}) {
   const api = getElectronAPI(electronAPI);
   const data = typeof api.loadModuleData === "function"
-    ? await api.loadModuleData("expenses")
+    ? await api.loadModuleData("expenses", { date: options.date })
     : await api.loadData();
   return normalizeData(data);
 }

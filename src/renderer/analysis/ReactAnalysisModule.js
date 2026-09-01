@@ -296,10 +296,13 @@ function AnalyticsFilters({ range, onChange, appDate }) {
   );
 }
 
-function RevenueSummaryCards({ orders, range, appDate }) {
-  const filtered = React.useMemo(() => calculateFilteredStats(orders, range), [orders, range && range.start, range && range.end]);
-  const stats = React.useMemo(() => calculateOrderStats(orders), [orders]);
-  const revenue = React.useMemo(() => calculateRevenueAnalytics(orders, appDate), [orders, appDate]);
+function RevenueSummaryCards({ analytics, orders, range, appDate }) {
+  const fallbackFiltered = React.useMemo(() => calculateFilteredStats(orders, range), [orders, range && range.start, range && range.end]);
+  const fallbackStats = React.useMemo(() => calculateOrderStats(orders), [orders]);
+  const fallbackRevenue = React.useMemo(() => calculateRevenueAnalytics(orders, appDate), [orders, appDate]);
+  const filtered = analytics?.filteredStats || fallbackFiltered;
+  const stats = analytics?.orderStats || fallbackStats;
+  const revenue = analytics?.revenue || fallbackRevenue;
   const chartData = React.useMemo(() => [
     { label: "Daily", value: revenue.daily, display: formatCurrency(revenue.daily) },
     { label: "Weekly", value: revenue.weekly, display: formatCurrency(revenue.weekly) },
@@ -319,12 +322,17 @@ function RevenueSummaryCards({ orders, range, appDate }) {
   );
 }
 
-function ExpenseAnalyticsSection({ expenses, orders, appDate }) {
-  const summary = React.useMemo(() => calculateExpenseSummary(expenses, appDate), [expenses, appDate]);
-  const profit = React.useMemo(() => calculateProfitMetrics(orders, expenses, appDate), [orders, expenses, appDate]);
-  const categoryRows = React.useMemo(() => expenseCategoryTotals(expenses).slice(0, 8), [expenses]);
-  const dailyRows = React.useMemo(() => expenseTrend(expenses).slice(-10), [expenses]);
-  const monthlyRows = React.useMemo(() => expenseTrend(expenses, "month").slice(-10), [expenses]);
+function ExpenseAnalyticsSection({ analytics, expenses, orders, appDate }) {
+  const fallbackSummary = React.useMemo(() => calculateExpenseSummary(expenses, appDate), [expenses, appDate]);
+  const fallbackProfit = React.useMemo(() => calculateProfitMetrics(orders, expenses, appDate), [orders, expenses, appDate]);
+  const fallbackCategoryRows = React.useMemo(() => expenseCategoryTotals(expenses).slice(0, 8), [expenses]);
+  const fallbackDailyRows = React.useMemo(() => expenseTrend(expenses).slice(-10), [expenses]);
+  const fallbackMonthlyRows = React.useMemo(() => expenseTrend(expenses, "month").slice(-10), [expenses]);
+  const summary = analytics?.summary || fallbackSummary;
+  const profit = analytics?.profit || fallbackProfit;
+  const categoryRows = analytics?.categoryRows || fallbackCategoryRows;
+  const dailyRows = analytics?.dailyRows || fallbackDailyRows;
+  const monthlyRows = analytics?.monthlyRows || fallbackMonthlyRows;
   const distributionRows = React.useMemo(() => categoryRows.map((row) => ({ ...row, display: row.display || formatExpenseCurrency(row.value) })), [categoryRows]);
   return h("section", { className: "module-panel" },
     h("h3", null, "Expense Analytics"),
@@ -349,8 +357,9 @@ function ExpenseAnalyticsSection({ expenses, orders, appDate }) {
   );
 }
 
-function PaymentAnalyticsSection({ orders }) {
-  const payment = React.useMemo(() => calculatePaymentAnalytics(orders), [orders]);
+function PaymentAnalyticsSection({ analytics, orders }) {
+  const fallbackPayment = React.useMemo(() => calculatePaymentAnalytics(orders), [orders]);
+  const payment = analytics || fallbackPayment;
   const chartData = React.useMemo(() => [
     { label: "Cash", value: payment.methodTotals.cash, display: formatCurrency(payment.methodTotals.cash) },
     { label: "POS", value: payment.methodTotals.pos, display: formatCurrency(payment.methodTotals.pos) },
@@ -369,8 +378,9 @@ function PaymentAnalyticsSection({ orders }) {
   );
 }
 
-function OutstandingBalanceSection({ orders }) {
-  const outstanding = React.useMemo(() => calculateOutstandingBalances(orders), [orders]);
+function OutstandingBalanceSection({ analytics, orders }) {
+  const fallbackOutstanding = React.useMemo(() => calculateOutstandingBalances(orders), [orders]);
+  const outstanding = analytics || fallbackOutstanding;
   const chartData = React.useMemo(() => outstanding.patients.slice(0, 8).map((patient) => ({
     label: patient.patientName || patient.pid,
     value: patient.balance,
@@ -393,8 +403,9 @@ function OutstandingBalanceSection({ orders }) {
   );
 }
 
-function ServiceAnalyticsSection({ orders, inventory, range }) {
-  const service = React.useMemo(() => calculateServiceAnalytics(orders, inventory, range), [orders, inventory, range && range.start, range && range.end]);
+function ServiceAnalyticsSection({ analytics, orders, inventory, range }) {
+  const fallbackService = React.useMemo(() => calculateServiceAnalytics(orders, inventory, range), [orders, inventory, range && range.start, range && range.end]);
+  const service = analytics || fallbackService;
   const topChart = React.useMemo(() => service.topTests.slice(0, 8).map((item) => ({ label: item.name, value: item.count, display: `${item.count} orders` })), [service]);
   const categoryChart = React.useMemo(() => service.categoryTotals.slice(0, 8).map((item) => ({ label: item.category, value: item.revenue, display: formatCurrency(item.revenue) })), [service]);
   return h("section", { className: "module-panel" },
@@ -422,15 +433,17 @@ function ServiceAnalyticsSection({ orders, inventory, range }) {
   );
 }
 
-function ReferralAnalyticsSection({ orders, prList, inventory, range, appDate, companyProfile }) {
+function ReferralAnalyticsSection({ analytics, orders, prList, inventory, range, appDate, companyProfile, prFilters, hospitalFilters, onPrFiltersChange, onHospitalFiltersChange }) {
   const [activeSummary, setActiveSummary] = React.useState(null);
   const [fullRecord, setFullRecord] = React.useState(null);
-  const [prFilters, setPrFilters] = React.useState(() => getInitialReportFilters(appDate));
-  const [hospitalFilters, setHospitalFilters] = React.useState(() => getInitialReportFilters(appDate));
-  const referrals = React.useMemo(() => calculateReferralAnalytics(orders, prList, range, inventory), [orders, prList, inventory, range && range.start, range && range.end]);
-  const years = React.useMemo(() => getReportYears(orders, appDate), [orders, appDate]);
-  const prRows = React.useMemo(() => calculatePRReportRows(orders, prList, prFilters, inventory), [orders, prList, inventory, prFilters.month, prFilters.year]);
-  const hospitalRows = React.useMemo(() => calculateHospitalReportRows(orders, prList, hospitalFilters), [orders, prList, hospitalFilters.month, hospitalFilters.year]);
+  const fallbackReferrals = React.useMemo(() => calculateReferralAnalytics(orders, prList, range, inventory), [orders, prList, inventory, range && range.start, range && range.end]);
+  const fallbackYears = React.useMemo(() => getReportYears(orders, appDate), [orders, appDate]);
+  const fallbackPrRows = React.useMemo(() => calculatePRReportRows(orders, prList, prFilters, inventory), [orders, prList, inventory, prFilters.month, prFilters.year]);
+  const fallbackHospitalRows = React.useMemo(() => calculateHospitalReportRows(orders, prList, hospitalFilters), [orders, prList, hospitalFilters.month, hospitalFilters.year]);
+  const referrals = analytics?.referrals || fallbackReferrals;
+  const years = analytics?.reportYears || fallbackYears;
+  const prRows = analytics?.prReportRows || fallbackPrRows;
+  const hospitalRows = analytics?.hospitalReportRows || fallbackHospitalRows;
   const prChart = React.useMemo(() => prRows.slice(0, 8).map((item) => ({ label: item.name, value: item.revenue, display: formatCurrency(item.revenue) })), [prRows]);
   const hospitalChart = React.useMemo(() => hospitalRows.slice(0, 8).map((item) => ({ label: item.hospital, value: item.revenue, display: formatCurrency(item.revenue) })), [hospitalRows]);
 
@@ -443,8 +456,8 @@ function ReferralAnalyticsSection({ orders, prList, inventory, range, appDate, c
   }
 
   function setFiltersFor(type, nextFilters) {
-    if (type === "hospital") setHospitalFilters(nextFilters);
-    else setPrFilters(nextFilters);
+    if (type === "hospital") onHospitalFiltersChange(nextFilters);
+    else onPrFiltersChange(nextFilters);
   }
 
   function printRows(type, rows) {
@@ -490,8 +503,9 @@ function ReferralAnalyticsSection({ orders, prList, inventory, range, appDate, c
     }) : null
   );
 }
-function StaffAnalyticsSection({ orders }) {
-  const staff = React.useMemo(() => calculateStaffAnalytics(orders), [orders]);
+function StaffAnalyticsSection({ analytics, orders }) {
+  const fallbackStaff = React.useMemo(() => calculateStaffAnalytics(orders), [orders]);
+  const staff = analytics || fallbackStaff;
   const chartData = React.useMemo(() => staff.slice(0, 8).map((item) => ({ label: item.staffName, value: item.revenue, display: formatCurrency(item.revenue) })), [staff]);
   return h("section", { className: "module-panel" },
     h("h3", null, "Staff Analytics"),
@@ -504,8 +518,9 @@ function StaffAnalyticsSection({ orders }) {
   );
 }
 
-function RevenueTrendSection({ orders }) {
-  const trends = React.useMemo(() => calculateTrendAnalytics(orders), [orders]);
+function RevenueTrendSection({ analytics, orders }) {
+  const fallbackTrends = React.useMemo(() => calculateTrendAnalytics(orders), [orders]);
+  const trends = analytics || fallbackTrends;
   const dailyChart = React.useMemo(() => trends.daily.slice(-12).map((item) => ({ label: item.date, value: item.revenue, display: formatCurrency(item.revenue) })), [trends]);
   const monthlyChart = React.useMemo(() => trends.monthly.slice(-12).map((item) => ({ label: item.month, value: item.revenue, display: formatCurrency(item.revenue) })), [trends]);
   const yearlyChart = React.useMemo(() => trends.yearly.slice(-8).map((item) => ({ label: item.year, value: item.revenue, display: formatCurrency(item.revenue) })), [trends]);
@@ -517,11 +532,40 @@ function RevenueTrendSection({ orders }) {
       h(ChartCard, { title: "Yearly Revenue", description: "Column chart showing yearly revenue totals.", type: "bar", data: yearlyChart })
     ),
     h("div", { className: "module-stat-grid" },
-      h(Card, { label: "Daily Trend Points", value: String(trends.daily.length), subtext: trends.daily[trends.daily.length - 1] ? formatCurrency(trends.daily[trends.daily.length - 1].revenue) : formatCurrency(0) }),
-      h(Card, { label: "Monthly Trend Points", value: String(trends.monthly.length), subtext: trends.monthly[trends.monthly.length - 1] ? formatCurrency(trends.monthly[trends.monthly.length - 1].revenue) : formatCurrency(0) }),
-      h(Card, { label: "Yearly Trend Points", value: String(trends.yearly.length), subtext: trends.yearly[trends.yearly.length - 1] ? formatCurrency(trends.yearly[trends.yearly.length - 1].revenue) : formatCurrency(0) })
+      h(Card, { label: "Daily Trend Points", value: String(trends.dailyCount == null ? trends.daily.length : trends.dailyCount), subtext: trends.daily[trends.daily.length - 1] ? formatCurrency(trends.daily[trends.daily.length - 1].revenue) : formatCurrency(0) }),
+      h(Card, { label: "Monthly Trend Points", value: String(trends.monthlyCount == null ? trends.monthly.length : trends.monthlyCount), subtext: trends.monthly[trends.monthly.length - 1] ? formatCurrency(trends.monthly[trends.monthly.length - 1].revenue) : formatCurrency(0) }),
+      h(Card, { label: "Yearly Trend Points", value: String(trends.yearlyCount == null ? trends.yearly.length : trends.yearlyCount), subtext: trends.yearly[trends.yearly.length - 1] ? formatCurrency(trends.yearly[trends.yearly.length - 1].revenue) : formatCurrency(0) })
     )
   );
+}
+
+function buildAnalyticsCsvFromDto(data, range) {
+  if (!data.analytics) return buildAnalyticsCsv({ ...data, range });
+  const analytics = data.analytics;
+  const rows = [
+    ["Report", "Analytics Report"], ["Company", data.companyProfile?.name || ""], ["Start", range.start || ""], ["End", range.end || ""], [],
+    ["Total Income", analytics.filteredStats?.totalRevenue || 0], ["Orders", analytics.filteredStats?.orderCount || 0], ["Discounts", analytics.filteredStats?.totalDiscounts || 0], [],
+    ["PR Agent", "Orders", "Revenue", "Commission"],
+    ...((analytics.referrals?.prTotals || []).map((pr) => [pr.name, pr.patients, pr.revenue, pr.commission]))
+  ];
+  return rows.map((row) => row.map((cell) => `"${String(cell ?? "").replace(/"/g, '""')}"`).join(",")).join("\n");
+}
+
+function buildAnalyticsSummaryFromDto(data, range, appDate) {
+  if (!data.analytics) return buildSummaryExport({ ...data, range, appDate });
+  const analytics = data.analytics;
+  const payment = analytics.payment || { methodTotals: {} };
+  return [
+    ["Metric", "Value"], ["Daily Revenue", analytics.revenue?.daily || 0], ["Weekly Revenue", analytics.revenue?.weekly || 0], ["Monthly Revenue", analytics.revenue?.monthly || 0], ["Yearly Revenue", analytics.revenue?.yearly || 0], ["Selected Period Revenue", analytics.filteredStats?.totalRevenue || 0],
+    ["Cash", payment.methodTotals?.cash || 0], ["POS", payment.methodTotals?.pos || 0], ["Transfer", payment.methodTotals?.transfer || 0]
+  ].map((row) => row.map((cell) => `"${String(cell ?? "").replace(/"/g, '""')}"`).join(",")).join("\n");
+}
+
+function buildAnalyticsHtmlFromDto(data, range) {
+  if (!data.analytics) return buildAnalyticsReportHtml({ ...data, range });
+  const analytics = data.analytics;
+  const rows = (analytics.referrals?.prTotals || []).map((pr) => `<tr><td>${pr.name || ""}</td><td>${pr.patients || 0}</td><td>${formatCurrency(pr.revenue || 0)}</td></tr>`).join("");
+  return `<!doctype html><html><head><title>Analytics Report</title></head><body><h1>Analytics Report</h1><p><strong>${data.companyProfile?.name || ""}</strong></p><p>Report for period: <strong>${range.start || ""}</strong> to <strong>${range.end || ""}</strong></p><h2>Company Income Summary</h2><p>Total Income: ${formatCurrency(analytics.filteredStats?.totalRevenue || 0)}</p><p>Total Orders: ${analytics.filteredStats?.orderCount || 0}</p><h2>Agent Referral Performance</h2><table><tbody>${rows}</tbody></table></body></html>`;
 }
 
 function AnalyticsExportPanel({ data, range, appDate }) {
@@ -545,9 +589,9 @@ function AnalyticsExportPanel({ data, range, appDate }) {
   return h("section", { className: "module-panel" },
     h("h3", null, "Analytics Export"),
     h("div", { className: "module-actions" },
-      h("button", { type: "button", className: "react-primary-button", onClick: () => openPreview("analytics-report.csv", buildAnalyticsCsv({ ...data, range })) }, "CSV Export"),
-      h("button", { type: "button", className: "react-secondary-button", onClick: () => openPreview("analytics-summary.csv", buildSummaryExport({ ...data, range, appDate })) }, "Summary Export"),
-      h("button", { type: "button", className: "react-secondary-button", onClick: () => openPreview("analytics-report.html", buildAnalyticsReportHtml({ ...data, range }), "text/html") }, "Analytics Report Export")
+      h("button", { type: "button", className: "react-primary-button", onClick: () => openPreview("analytics-report.csv", buildAnalyticsCsvFromDto(data, range)) }, "CSV Export"),
+      h("button", { type: "button", className: "react-secondary-button", onClick: () => openPreview("analytics-summary.csv", buildAnalyticsSummaryFromDto(data, range, appDate)) }, "Summary Export"),
+      h("button", { type: "button", className: "react-secondary-button", onClick: () => openPreview("analytics-report.html", buildAnalyticsHtmlFromDto(data, range), "text/html") }, "Analytics Report Export")
     ),
     preview ? h(ExportPreviewModal, {
       preview,
@@ -592,11 +636,13 @@ function analysisDataCountSummary(data = {}) {
 
 function ReactAnalysisModule({ currentUser, electronAPI, initialData, appDate = new Date() }) {
   const [stableAppDate] = React.useState(() => appDate);
+  const [range, setRange] = React.useState(getDefaultDateRange(stableAppDate));
+  const [prFilters, setPrFilters] = React.useState(() => getInitialReportFilters(stableAppDate));
+  const [hospitalFilters, setHospitalFilters] = React.useState(() => getInitialReportFilters(stableAppDate));
   const [data, setData] = React.useState(initialData || null);
   const [loading, setLoading] = React.useState(!initialData);
   const [refreshing, setRefreshing] = React.useState(false);
   const [error, setError] = React.useState(null);
-  const [range, setRange] = React.useState(getDefaultDateRange(stableAppDate));
   const hasLoadedRef = React.useRef(Boolean(initialData));
   const loadRequestRef = React.useRef(0);
 
@@ -612,7 +658,7 @@ function ReactAnalysisModule({ currentUser, electronAPI, initialData, appDate = 
     else setLoading(true);
     setError(null);
     try {
-      const nextData = await loadAnalysisData(electronAPI);
+      const nextData = await loadAnalysisData(electronAPI, { range, appDate: stableAppDate, prFilters, hospitalFilters });
       if (requestId !== loadRequestRef.current) return;
       console.info(`[LOADER] Analysis React state update requested ${analysisDataCountSummary(nextData)}`);
       setData(nextData);
@@ -627,7 +673,10 @@ function ReactAnalysisModule({ currentUser, electronAPI, initialData, appDate = 
     }
   }
 
-  React.useEffect(() => { load(); }, []);
+  const rangeKey = JSON.stringify(range);
+  const prFiltersKey = JSON.stringify(prFilters);
+  const hospitalFiltersKey = JSON.stringify(hospitalFilters);
+  React.useEffect(() => { load(); }, [rangeKey, prFiltersKey, hospitalFiltersKey]);
 
   React.useEffect(() => {
     if (!data) return;
@@ -638,7 +687,7 @@ function ReactAnalysisModule({ currentUser, electronAPI, initialData, appDate = 
   if (error && !data) return h("section", { className: "react-placeholder-view" }, h("h2", null, "Analytics & Reports"), h("p", null, error), h("button", { type: "button", className: "react-secondary-button", onClick: () => setError(null) }, "Dismiss"));
   if (!canViewAnalysis(currentUser)) return h("section", { className: "react-placeholder-view" }, h("h2", null, "Analytics & Reports"), h("p", null, "Access Denied: You do not have permission to view analytics."));
 
-  const filteredStats = calculateFilteredStats(data.orders || [], range);
+  const filteredStats = data.analytics?.filteredStats || calculateFilteredStats(data.orders || [], range);
   console.info(`[LOADER] Analysis post-load filter sourceRows=${Array.isArray(data.orders) ? data.orders.length : 0} selectedRangeRows=${filteredStats.orderCount} range=${JSON.stringify(range)}`);
 
   return h("section", { className: "react-module" },
@@ -651,14 +700,14 @@ function ReactAnalysisModule({ currentUser, electronAPI, initialData, appDate = 
     ),
     error ? h("div", { className: "module-error" }, error) : null,
     h(AnalyticsFilters, { range, onChange: setRange, appDate: stableAppDate }),
-    h(RevenueSummaryCards, { orders: data.orders, range, appDate: stableAppDate }),
-    h(ExpenseAnalyticsSection, { expenses: data.expenses || [], orders: data.orders, appDate: stableAppDate }),
-    h(PaymentAnalyticsSection, { orders: data.orders }),
-    h(OutstandingBalanceSection, { orders: data.orders }),
-    h(ServiceAnalyticsSection, { orders: data.orders, inventory: data.inventory, range }),
-    h(ReferralAnalyticsSection, { orders: data.orders, prList: data.prList, inventory: data.inventory, range, appDate: stableAppDate, companyProfile: data.companyProfile }),
-    h(StaffAnalyticsSection, { orders: data.orders }),
-    h(RevenueTrendSection, { orders: data.orders }),
+    h(RevenueSummaryCards, { analytics: data.analytics, orders: data.orders, range, appDate: stableAppDate }),
+    h(ExpenseAnalyticsSection, { analytics: data.analytics?.expense, expenses: data.expenses || [], orders: data.orders, appDate: stableAppDate }),
+    h(PaymentAnalyticsSection, { analytics: data.analytics?.payment, orders: data.orders }),
+    h(OutstandingBalanceSection, { analytics: data.analytics?.outstanding, orders: data.orders }),
+    h(ServiceAnalyticsSection, { analytics: data.analytics?.service, orders: data.orders, inventory: data.inventory, range }),
+    h(ReferralAnalyticsSection, { analytics: data.analytics, orders: data.orders, prList: data.prList, inventory: data.inventory, range, appDate: stableAppDate, companyProfile: data.companyProfile, prFilters, hospitalFilters, onPrFiltersChange: setPrFilters, onHospitalFiltersChange: setHospitalFilters }),
+    h(StaffAnalyticsSection, { analytics: data.analytics?.staff, orders: data.orders }),
+    h(RevenueTrendSection, { analytics: data.analytics?.trends, orders: data.orders }),
     h(AnalyticsExportPanel, { data, range, appDate: stableAppDate })
   );
 }

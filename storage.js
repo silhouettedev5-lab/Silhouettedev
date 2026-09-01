@@ -899,6 +899,115 @@ function createStorage({ userDataPath, legacyFilePath }) {
     }));
   }
 
+  function routeDateKey(value) {
+    const parsed = value instanceof Date ? value : new Date(value || new Date());
+    return toLocalDateKey(Number.isNaN(parsed.getTime()) ? new Date() : parsed);
+  }
+
+  function loadInventoryRouteStats(d, selectedDate) {
+    const date = routeDateKey(selectedDate);
+    const year = date.slice(0, 4);
+    const totals = d.prepare(`
+      SELECT COUNT(*) AS totalTestsOrdered, COALESCE(SUM(price), 0) AS totalTestRevenue
+      FROM order_services
+    `).get();
+    const day = d.prepare(`
+      SELECT COALESCE(SUM(s.price), 0) AS revenue
+      FROM order_services s INNER JOIN orders o ON o.order_pk = s.order_pk
+      WHERE substr(o.date, 1, 10) = ?
+    `).get(date);
+    const yearly = d.prepare(`
+      SELECT COALESCE(SUM(s.price), 0) AS revenue
+      FROM order_services s INNER JOIN orders o ON o.order_pk = s.order_pk
+      WHERE substr(o.date, 1, 4) = ?
+    `).get(year);
+    const topTest = d.prepare(`
+      SELECT s.name AS name, COUNT(*) AS count
+      FROM order_services s INNER JOIN orders o ON o.order_pk = s.order_pk
+      WHERE substr(o.date, 1, 10) = ?
+      GROUP BY s.name ORDER BY count DESC, s.name ASC LIMIT 1
+    `).get(date);
+    const topYearlyTest = d.prepare(`
+      SELECT s.name AS name, COUNT(*) AS count
+      FROM order_services s INNER JOIN orders o ON o.order_pk = s.order_pk
+      WHERE substr(o.date, 1, 4) = ?
+      GROUP BY s.name ORDER BY count DESC, s.name ASC LIMIT 1
+    `).get(year);
+    return {
+      selectedDate: date,
+      totalTestsOrdered: Number(totals.totalTestsOrdered || 0),
+      totalTestRevenue: Number(totals.totalTestRevenue || 0),
+      dailyRevenue: Number(day.revenue || 0),
+      yearlyRevenue: Number(yearly.revenue || 0),
+      mostDoneToday: topTest ? { name: topTest.name, count: Number(topTest.count || 0) } : { name: 'No tests', count: 0 },
+      mostDoneYearly: topYearlyTest ? { name: topYearlyTest.name, count: Number(topYearlyTest.count || 0) } : { name: 'No tests', count: 0 }
+    };
+  }
+
+  function loadPrRouteMetrics(d, prList, selectedDate) {
+    const date = routeDateKey(selectedDate);
+    const year = date.slice(0, 4);
+    const byPr = d.prepare(`
+      SELECT referred_by AS name, COUNT(*) AS orders, COALESCE(SUM(total), 0) AS revenue
+      FROM orders WHERE referred_by IS NOT NULL AND referred_by <> ''
+      GROUP BY referred_by
+    `).all();
+    const referralCounts = Object.fromEntries(byPr.map((row) => [row.name, Number(row.orders || 0)]));
+    const knownNames = new Set((prList || []).map((item) => item.name));
+    const knownActivity = byPr.filter((row) => knownNames.has(row.name));
+    const top = (sql, parameter) => {
+      const row = d.prepare(sql).get(parameter);
+      return row ? { name: row.name, count: Number(row.count || 0) } : { name: 'N/A', count: 0 };
+    };
+    const topToday = top(`SELECT referred_by AS name, COUNT(*) AS count FROM orders WHERE substr(date, 1, 10) = ? AND referred_by IS NOT NULL AND referred_by <> '' GROUP BY referred_by ORDER BY count DESC, name ASC LIMIT 1`, date);
+    const topYear = top(`SELECT referred_by AS name, COUNT(*) AS count FROM orders WHERE substr(date, 1, 4) = ? AND referred_by IS NOT NULL AND referred_by <> '' GROUP BY referred_by ORDER BY count DESC, name ASC LIMIT 1`, year);
+    const topHospitalToday = top(`SELECT COALESCE(NULLIF(referred_hospital, ''), 'Unassigned') AS name, COUNT(*) AS count FROM orders WHERE substr(date, 1, 10) = ? GROUP BY name ORDER BY count DESC, name ASC LIMIT 1`, date);
+    const topHospitalYear = top(`SELECT COALESCE(NULLIF(referred_hospital, ''), 'Unassigned') AS name, COUNT(*) AS count FROM orders WHERE substr(date, 1, 4) = ? GROUP BY name ORDER BY count DESC, name ASC LIMIT 1`, year);
+    return {
+      referralCounts,
+      prStats: {
+        totalPRs: (prList || []).length,
+        totalReferrals: knownActivity.reduce((sum, row) => sum + Number(row.orders || 0), 0),
+        totalPRRevenue: knownActivity.reduce((sum, row) => sum + Number(row.revenue || 0), 0),
+        totalAgents: (prList || []).length,
+        activeAgents: knownActivity.filter((row) => Number(row.orders || 0) > 0).length,
+        inactiveAgents: Math.max(0, (prList || []).length - knownActivity.filter((row) => Number(row.orders || 0) > 0).length),
+        topTodayName: topToday.name,
+        topTodayCount: topToday.count,
+        topYearName: topYear.name,
+        topYearCount: topYear.count,
+        topHospitalTodayName: topHospitalToday.name,
+        topHospitalTodayCount: topHospitalToday.count,
+        topHospitalYearName: topHospitalYear.name,
+        topHospitalYearCount: topHospitalYear.count
+      }
+    };
+  }
+
+  function loadExpenseRouteMetrics(d, selectedDate) {
+    const date = routeDateKey(selectedDate);
+    const month = date.slice(0, 7);
+    const orders = d.prepare(`
+      SELECT
+        COALESCE(SUM(CASE WHEN substr(date, 1, 7) = ? THEN total ELSE 0 END), 0) AS monthlyRevenue,
+        COALESCE(SUM(balance), 0) AS outstanding
+      FROM orders
+    `).get(month);
+    const expenses = d.prepare(`
+      SELECT COALESCE(SUM(amount), 0) AS monthlyExpenses
+      FROM expenses WHERE substr(date, 1, 7) = ?
+    `).get(month);
+    const revenue = Number(orders.monthlyRevenue || 0);
+    const expenseTotal = Number(expenses.monthlyExpenses || 0);
+    return {
+      selectedDate: date,
+      revenue,
+      expenses: expenseTotal,
+      outstanding: Number(orders.outstanding || 0),
+      netProfit: revenue - expenseTotal
+    };
+  }
+
   function countRows(d, table) {
     if (!tableExists(d, table)) return 0;
     try {
@@ -1029,7 +1138,7 @@ function createStorage({ userDataPath, legacyFilePath }) {
     return order;
   }
 
-  function mapCompanyProfileRow(profile) {
+  function mapCompanyProfileRow(profile, options = {}) {
     return profile ? {
       syncId: profile.uuid,
       branchId: profile.branch_id,
@@ -1038,7 +1147,7 @@ function createStorage({ userDataPath, legacyFilePath }) {
       address: profile.address,
       email: profile.email,
       contact: profile.contact,
-      logo: profile.logo
+      ...(options.includeLogo === false ? {} : { logo: profile.logo })
     } : undefined;
   }
 
@@ -1631,18 +1740,19 @@ function createStorage({ userDataPath, legacyFilePath }) {
     const orders = d.prepare(`SELECT * FROM orders ${whereSql} ORDER BY date DESC, time DESC, record_order DESC LIMIT ? OFFSET ?`)
       .all(...params, normalized.pageSize, offset)
       .map((row) => mapOrderRow(row, serviceStmt));
-    const inventory = d.prepare('SELECT * FROM inventory ORDER BY record_order').all().map(mapInventoryRow);
     const users = d.prepare('SELECT * FROM users ORDER BY record_order').all().map(mapUserRow);
     const profile = d.prepare('SELECT * FROM company_profile WHERE id = 1').get();
     logPerf(`[PERF] storage.loadRecordsPage completed: ${Date.now() - startedAt}ms page=${normalized.page} pageSize=${normalized.pageSize} rows=${orders.length} total=${total}`);
     return {
       users,
       prList: [],
-      inventory,
+      // Record services carry their own name/category/price, so receipt
+      // rendering does not require the complete inventory collection.
+      inventory: [],
       drafts: [],
       orders,
       auditLog: [],
-      companyProfile: mapCompanyProfileRow(profile) || {},
+      companyProfile: mapCompanyProfileRow(profile, { includeLogo: false }) || {},
       recordsPage: true,
       page: normalized.page,
       pageSize: normalized.pageSize,
@@ -1665,7 +1775,7 @@ function createStorage({ userDataPath, legacyFilePath }) {
     });
   }
 
-  function loadAnalysisData() {
+  function loadAnalysisData(options = {}) {
     const startedAt = Date.now();
     ensureInitialized();
     if (!Database) {
@@ -1674,7 +1784,6 @@ function createStorage({ userDataPath, legacyFilePath }) {
     }
 
     const d = openDb();
-    const users = d.prepare('SELECT * FROM users ORDER BY record_order').all().map(mapUserRow);
     const prList = d.prepare('SELECT * FROM pr_contacts ORDER BY record_order').all().map((row) => {
       const item = {
         id: row.id,
@@ -1687,30 +1796,179 @@ function createStorage({ userDataPath, legacyFilePath }) {
       if (row.hospital_present) item.hospital = row.hospital;
       return item;
     });
-    const inventory = d.prepare('SELECT * FROM inventory ORDER BY record_order').all().map(mapInventoryRow);
-    const serviceStmt = d.prepare('SELECT * FROM order_services WHERE order_pk = ? ORDER BY line_index');
-    const orders = d.prepare('SELECT * FROM orders ORDER BY date DESC, time DESC, record_order DESC').all().map((row) => mapOrderRow(row, serviceStmt));
-    const expenses = loadExpensesFromDb(d);
+    const appDate = routeDateKey(options.appDate);
+    const startDate = String(options.range && options.range.start || '').slice(0, 10);
+    const endDate = String(options.range && options.range.end || '').slice(0, 10);
+    const dateWhere = [];
+    const dateParams = [];
+    if (startDate) { dateWhere.push('substr(o.date, 1, 10) >= ?'); dateParams.push(startDate); }
+    if (endDate) { dateWhere.push('substr(o.date, 1, 10) <= ?'); dateParams.push(endDate); }
+    const rangeWhereSql = dateWhere.length ? `WHERE ${dateWhere.join(' AND ')}` : '';
+    const appDateObject = new Date(`${appDate}T00:00:00`);
+    const weekStart = new Date(appDateObject);
+    weekStart.setDate(appDateObject.getDate() - appDateObject.getDay());
+    const weekStartKey = routeDateKey(weekStart);
+    const month = appDate.slice(0, 7);
+    const year = appDate.slice(0, 4);
+    const filteredStats = d.prepare(`
+      SELECT COALESCE(SUM(o.total), 0) AS totalRevenue, COUNT(*) AS orderCount,
+        COALESCE(SUM(CASE WHEN o.discount_present = 1 THEN o.discount ELSE 0 END), 0) AS totalDiscounts
+      FROM orders o ${rangeWhereSql}
+    `).get(...dateParams);
+    const orderStats = d.prepare(`
+      SELECT COALESCE(SUM(CASE WHEN status = 'PAID' THEN total ELSE 0 END), 0) AS totalRevenue,
+        COALESCE(SUM(CASE WHEN status = 'PENDING' THEN total ELSE 0 END), 0) AS pendingBalance,
+        COUNT(*) AS totalOrders,
+        COALESCE(SUM(CASE WHEN status = 'PAID' THEN 1 ELSE 0 END), 0) AS paidOrders
+      FROM orders
+    `).get();
+    const revenue = d.prepare(`
+      SELECT
+        COALESCE(SUM(CASE WHEN substr(date, 1, 10) = ? THEN total ELSE 0 END), 0) AS daily,
+        COALESCE(SUM(CASE WHEN substr(date, 1, 10) >= ? AND substr(date, 1, 10) <= ? THEN total ELSE 0 END), 0) AS weekly,
+        COALESCE(SUM(CASE WHEN substr(date, 1, 7) = ? THEN total ELSE 0 END), 0) AS monthly,
+        COALESCE(SUM(CASE WHEN substr(date, 1, 4) = ? THEN total ELSE 0 END), 0) AS yearly
+      FROM orders
+    `).get(appDate, weekStartKey, appDate, month, year);
+    const payment = d.prepare(`
+      SELECT
+        COALESCE(SUM(CASE WHEN payment_status = 'full' THEN 1 ELSE 0 END), 0) AS fullPaymentRecords,
+        COALESCE(SUM(CASE WHEN payment_status = 'installment' THEN 1 ELSE 0 END), 0) AS installmentRecords,
+        COALESCE(SUM(CASE WHEN payment_method = 'cash' THEN amount_paid WHEN payment_method = 'split' AND split_payments_present = 1 AND json_valid(split_payments_json) THEN COALESCE(json_extract(split_payments_json, '$.cash'), 0) ELSE 0 END), 0) AS cash,
+        COALESCE(SUM(CASE WHEN payment_method = 'pos' THEN amount_paid WHEN payment_method = 'split' AND split_payments_present = 1 AND json_valid(split_payments_json) THEN COALESCE(json_extract(split_payments_json, '$.pos'), 0) ELSE 0 END), 0) AS pos,
+        COALESCE(SUM(CASE WHEN payment_method = 'transfer' THEN amount_paid WHEN payment_method = 'split' AND split_payments_present = 1 AND json_valid(split_payments_json) THEN COALESCE(json_extract(split_payments_json, '$.transfer'), 0) ELSE 0 END), 0) AS transfer,
+        COALESCE(SUM(CASE WHEN payment_method = 'split' AND split_payments_present = 1 AND json_valid(split_payments_json) THEN COALESCE(json_extract(split_payments_json, '$.cash'), 0) + COALESCE(json_extract(split_payments_json, '$.pos'), 0) + COALESCE(json_extract(split_payments_json, '$.transfer'), 0) WHEN payment_method = 'split' THEN amount_paid ELSE 0 END), 0) AS split,
+        COALESCE(SUM(amount_paid), 0) AS totalPaid,
+        COALESCE(SUM(total - amount_paid), 0) AS totalPending
+      FROM orders
+    `).get();
+    const outstandingTotals = d.prepare(`
+      SELECT COALESCE(SUM(balance), 0) AS totalOutstanding, COUNT(*) AS outstandingPatientCount
+      FROM orders WHERE (payment_status = 'installment' OR status = 'PENDING') AND balance > 0
+    `).get();
+    const outstandingPatients = d.prepare(`
+      SELECT patient_name AS patientName, pid, balance, total, substr(date, 1, 10) AS date
+      FROM orders WHERE (payment_status = 'installment' OR status = 'PENDING') AND balance > 0
+      ORDER BY date DESC, time DESC, record_order DESC LIMIT 10
+    `).all().map((row) => ({ ...row, balance: Number(row.balance || 0), total: Number(row.total || 0) }));
+    const installmentCount = Number(d.prepare("SELECT COUNT(*) AS count FROM orders WHERE payment_status = 'installment'").get().count || 0);
+    const serviceRows = d.prepare(`
+      SELECT s.name, s.category, COUNT(*) AS count, COALESCE(SUM(s.price), 0) AS revenue
+      FROM order_services s INNER JOIN orders o ON o.order_pk = s.order_pk ${rangeWhereSql}
+      GROUP BY s.name, s.category ORDER BY count DESC, s.name ASC
+    `).all(...dateParams).map((row) => ({ ...row, count: Number(row.count || 0), revenue: Number(row.revenue || 0) }));
+    const categoryRows = d.prepare(`
+      SELECT s.category, COUNT(*) AS count, COALESCE(SUM(s.price), 0) AS revenue
+      FROM order_services s INNER JOIN orders o ON o.order_pk = s.order_pk ${rangeWhereSql}
+      GROUP BY s.category ORDER BY revenue DESC, s.category ASC
+    `).all(...dateParams).map((row) => ({ ...row, count: Number(row.count || 0), revenue: Number(row.revenue || 0) }));
+    const reportFilterWhere = [];
+    const reportFilterParams = [];
+    const addReportFilters = (filters = {}) => {
+      const clauses = [];
+      const params = [];
+      if (filters.month && filters.month !== 'all' && filters.year && filters.year !== 'all') { clauses.push('substr(o.date, 1, 7) = ?'); params.push(`${String(filters.year)}-${String(filters.month).padStart(2, '0')}`); }
+      else if (filters.month && filters.month !== 'all') { clauses.push('substr(o.date, 6, 2) = ?'); params.push(String(filters.month).padStart(2, '0')); }
+      else if (filters.year && filters.year !== 'all') { clauses.push('substr(o.date, 1, 4) = ?'); params.push(String(filters.year)); }
+      return { whereSql: clauses.length ? `WHERE ${clauses.join(' AND ')}` : '', params };
+    };
+    const prFilters = addReportFilters(options.prFilters || {});
+    const hospitalFilters = addReportFilters(options.hospitalFilters || {});
+    const referralRowsFor = (filters) => d.prepare(`
+      SELECT o.referred_by AS name, COALESCE(NULLIF(o.referred_hospital, ''), 'Unassigned') AS hospital,
+        COUNT(*) AS patients, COALESCE(SUM(o.total), 0) AS revenue,
+        COALESCE(SUM(CASE WHEN service_totals.total_price IS NULL OR service_totals.total_price = 0 THEN o.total ELSE service_totals.total_price END) * 0.10, 0) AS commission
+      FROM orders o LEFT JOIN (
+        SELECT order_pk, SUM(price) AS total_price FROM order_services GROUP BY order_pk
+      ) service_totals ON service_totals.order_pk = o.order_pk
+      ${filters.whereSql} GROUP BY o.referred_by, hospital ORDER BY revenue DESC, name ASC
+    `).all(...filters.params).map((row) => ({ ...row, patients: Number(row.patients || 0), revenue: Number(row.revenue || 0), commission: Number(row.commission || 0) }));
+    const referralRange = referralRowsFor({ whereSql: rangeWhereSql, params: dateParams });
+    const prReportRows = referralRowsFor(prFilters);
+    const hospitalReportRows = referralRowsFor(hospitalFilters);
+    const addZeroPrRows = (rows) => {
+      const byName = new Map();
+      rows.forEach((row) => {
+        const key = row.name || 'Unknown';
+        const entry = byName.get(key) || { name: key, hospital: row.hospital || 'Unassigned', patients: 0, revenue: 0, commission: 0 };
+        entry.patients += Number(row.patients || 0);
+        entry.revenue += Number(row.revenue || 0);
+        entry.commission += Number(row.commission || 0);
+        byName.set(key, entry);
+      });
+      (prList || []).forEach((pr) => {
+        if (!byName.has(pr.name)) byName.set(pr.name, { name: pr.name, hospital: pr.hospital || 'Unassigned', patients: 0, revenue: 0, commission: 0 });
+      });
+      const values = Array.from(byName.values());
+      const totalRevenue = values.reduce((sum, row) => sum + Number(row.revenue || 0), 0);
+      return values.map((row) => ({ ...row, companyRevenue: Number(row.revenue || 0) - Number(row.commission || 0), percentage: totalRevenue > 0 ? Number(row.revenue || 0) / totalRevenue * 100 : 0 })).sort((a, b) => b.revenue - a.revenue || String(a.name).localeCompare(String(b.name)));
+    };
+    const asHospitalRows = (rows) => {
+      const byHospital = new Map();
+      rows.forEach((row) => {
+        const key = row.hospital || 'Unassigned';
+        const entry = byHospital.get(key) || { hospital: key, patients: 0, revenue: 0 };
+        entry.patients += Number(row.patients || 0); entry.revenue += Number(row.revenue || 0); byHospital.set(key, entry);
+      });
+      const values = Array.from(byHospital.values()); const totalRevenue = values.reduce((sum, row) => sum + row.revenue, 0);
+      return values.map((row) => ({ ...row, averageRevenue: row.patients ? row.revenue / row.patients : 0, percentage: totalRevenue ? row.revenue / totalRevenue * 100 : 0 })).sort((a, b) => b.revenue - a.revenue || a.hospital.localeCompare(b.hospital));
+    };
+    const staff = d.prepare(`
+      SELECT o.staff_name AS staffName, COUNT(*) AS orders, COALESCE(SUM(o.total), 0) AS revenue, COALESCE(SUM(service_counts.count), 0) AS testCount
+      FROM orders o LEFT JOIN (SELECT order_pk, COUNT(*) AS count FROM order_services GROUP BY order_pk) service_counts ON service_counts.order_pk = o.order_pk
+      GROUP BY o.staff_name ORDER BY revenue DESC, staffName ASC
+    `).all().map((row) => ({ ...row, orders: Number(row.orders || 0), revenue: Number(row.revenue || 0), testCount: Number(row.testCount || 0) }));
+    const trendRows = (period, limit) => d.prepare(`SELECT period, COALESCE(SUM(total), 0) AS revenue FROM (SELECT substr(date, 1, ${period}) AS period, total FROM orders) WHERE period <> '' GROUP BY period ORDER BY period DESC LIMIT ?`).all(limit).reverse().map((row) => ({ [period === 10 ? 'date' : period === 7 ? 'month' : 'year']: row.period, revenue: Number(row.revenue || 0) }));
+    const trendCounts = d.prepare(`SELECT COUNT(DISTINCT substr(date, 1, 10)) AS daily, COUNT(DISTINCT substr(date, 1, 7)) AS monthly, COUNT(DISTINCT substr(date, 1, 4)) AS yearly FROM orders`).get();
+    const expenseSummary = d.prepare(`
+      SELECT COALESCE(SUM(CASE WHEN substr(date, 1, 10) = ? THEN amount ELSE 0 END), 0) AS today,
+        COALESCE(SUM(CASE WHEN substr(date, 1, 10) >= ? AND substr(date, 1, 10) <= ? THEN amount ELSE 0 END), 0) AS weekly,
+        COALESCE(SUM(CASE WHEN substr(date, 1, 7) = ? THEN amount ELSE 0 END), 0) AS monthly,
+        COALESCE(SUM(CASE WHEN substr(date, 1, 4) = ? THEN amount ELSE 0 END), 0) AS yearly
+      FROM expenses
+    `).get(appDate, weekStartKey, appDate, month, year);
+    const expenseCategories = d.prepare(`SELECT category AS label, COALESCE(SUM(amount), 0) AS value FROM expenses GROUP BY category ORDER BY value DESC, label ASC LIMIT 8`).all().map((row) => ({ ...row, value: Number(row.value || 0) }));
+    const expenseDaily = d.prepare(`SELECT substr(date, 1, 10) AS label, COALESCE(SUM(amount), 0) AS value FROM expenses GROUP BY label ORDER BY label DESC LIMIT 10`).all().reverse().map((row) => ({ ...row, value: Number(row.value || 0) }));
+    const expenseMonthly = d.prepare(`SELECT substr(date, 1, 7) AS label, COALESCE(SUM(amount), 0) AS value FROM expenses GROUP BY label ORDER BY label DESC LIMIT 10`).all().reverse().map((row) => ({ ...row, value: Number(row.value || 0) }));
+    const years = d.prepare(`SELECT DISTINCT substr(date, 1, 4) AS year FROM orders WHERE substr(date, 1, 4) <> '' ORDER BY year DESC`).all().map((row) => row.year);
     const profile = d.prepare('SELECT * FROM company_profile WHERE id = 1').get();
-    logPerf(`[PERF] storage.loadAnalysisData completed: ${Date.now() - startedAt}ms orders=${orders.length} prList=${prList.length} inventory=${inventory.length} expenses=${expenses.length}`);
+    const profileData = mapCompanyProfileRow(profile) || {};
+    delete profileData.logo;
+    const analytics = {
+      filteredStats: { totalRevenue: Number(filteredStats.totalRevenue || 0), orderCount: Number(filteredStats.orderCount || 0), totalDiscounts: Number(filteredStats.totalDiscounts || 0) },
+      orderStats: Object.fromEntries(Object.entries(orderStats).map(([key, value]) => [key, Number(value || 0)])),
+      revenue: Object.fromEntries(Object.entries(revenue).map(([key, value]) => [key, Number(value || 0)])),
+      payment: { fullPaymentRecords: Number(payment.fullPaymentRecords || 0), installmentRecords: Number(payment.installmentRecords || 0), methodTotals: { cash: Number(payment.cash || 0), pos: Number(payment.pos || 0), transfer: Number(payment.transfer || 0), split: Number(payment.split || 0) }, totalPaid: Number(payment.totalPaid || 0), totalPending: Number(payment.totalPending || 0) },
+      outstanding: { totalOutstanding: Number(outstandingTotals.totalOutstanding || 0), outstandingPatientCount: Number(outstandingTotals.outstandingPatientCount || 0), installmentCount, patients: outstandingPatients },
+      service: { totalVolume: serviceRows.reduce((sum, row) => sum + row.count, 0), topTests: serviceRows, categoryTotals: categoryRows },
+      referrals: { prTotals: addZeroPrRows(referralRange), hospitalTotals: asHospitalRows(referralRange) },
+      prReportRows: addZeroPrRows(prReportRows),
+      hospitalReportRows: asHospitalRows(hospitalReportRows),
+      reportYears: Array.from(new Set([year, ...years])).sort((a, b) => Number(b) - Number(a)),
+      staff,
+      trends: { daily: trendRows(10, 12), monthly: trendRows(7, 12), yearly: trendRows(4, 8), dailyCount: Number(trendCounts.daily || 0), monthlyCount: Number(trendCounts.monthly || 0), yearlyCount: Number(trendCounts.yearly || 0) },
+      expense: { summary: Object.fromEntries(Object.entries(expenseSummary).map(([key, value]) => [key, Number(value || 0)])), profit: { revenue: Number(revenue.monthly || 0), expenses: Number(expenseSummary.monthly || 0), outstanding: Number(outstandingTotals.totalOutstanding || 0), netProfit: Number(revenue.monthly || 0) - Number(expenseSummary.monthly || 0) }, categoryRows: expenseCategories, dailyRows: expenseDaily, monthlyRows: expenseMonthly }
+    };
+    logPerf(`[PERF] storage.loadAnalysisData completed: ${Date.now() - startedAt}ms range=${startDate || 'all'}..${endDate || 'all'} prList=${prList.length} serviceRows=${serviceRows.length}`);
     return {
-      users,
+      users: [],
       prList,
-      inventory,
+      inventory: [],
       drafts: [],
-      orders,
-      expenses,
+      orders: [],
+      expenses: [],
       auditLog: [],
-      companyProfile: mapCompanyProfileRow(profile) || {},
+      companyProfile: profileData,
+      analytics,
       analysisOnly: true
     };
   }
 
-  function loadAnalysisDataAsync() {
+  function loadAnalysisDataAsync(options = {}) {
     return new Promise((resolve) => {
       setImmediate(() => {
         try {
-          resolve(loadAnalysisData());
+          resolve(loadAnalysisData(options));
         } catch (err) {
           console.error('[STORAGE] Failed to load analysis data:', err.message);
           resolve({ users: [], prList: [], inventory: [], drafts: [], orders: [], expenses: [], auditLog: [], companyProfile: {}, analysisOnly: true });
@@ -1774,7 +2032,7 @@ function createStorage({ userDataPath, legacyFilePath }) {
       records,
       drafts,
       auditLog: Array.isArray(auditLog) ? auditLog : [],
-      companyProfile: mapCompanyProfileRow(profile) || {},
+      companyProfile: mapCompanyProfileRow(profile, { includeLogo: false }) || {},
       moduleData: true,
       moduleName: 'clinical-services',
       moduleKeys: ['clinicalServices', 'companyProfile']
@@ -1883,7 +2141,7 @@ function createStorage({ userDataPath, legacyFilePath }) {
       orders: [],
       expenses: [],
       auditLog: [],
-      companyProfile: mapCompanyProfileRow(profile) || {},
+      companyProfile: mapCompanyProfileRow(profile, { includeLogo: false }) || {},
       moduleData: true,
       moduleName: moduleKey,
       moduleKeys: ['users', 'companyProfile']
@@ -1902,31 +2160,36 @@ function createStorage({ userDataPath, legacyFilePath }) {
       return item;
     });
     const loadInventory = () => d.prepare('SELECT * FROM inventory ORDER BY record_order').all().map(mapInventoryRow);
-    const loadOrders = () => d.prepare('SELECT * FROM orders ORDER BY date DESC, time DESC, record_order DESC').all().map((row) => mapOrderRow(row, serviceStmt));
+    const loadOrders = (whereSql = '', params = []) => d.prepare(`SELECT * FROM orders ${whereSql} ORDER BY date DESC, time DESC, record_order DESC`).all(...params).map((row) => mapOrderRow(row, serviceStmt));
     const loadDrafts = () => d.prepare('SELECT * FROM drafts ORDER BY draft_order').all().map(mapDraftRow);
 
     if (moduleKey === 'billing') {
       result.prList = loadPrList();
       result.inventory = loadInventory();
       result.drafts = loadDrafts();
-      result.orders = loadOrders();
+      // Billing only needs the current day's records for its duplicate-warning
+      // check. Historical orders are not a route dependency.
+      result.orders = loadOrders('WHERE substr(date, 1, 10) = ?', [routeDateKey()]);
       result.moduleKeys = ['users', 'prList', 'inventory', 'drafts', 'orders', 'companyProfile'];
     } else if (moduleKey === 'inventory') {
+      result.companyProfile = {};
       result.inventory = loadInventory();
-      result.orders = loadOrders();
-      result.moduleKeys = ['users', 'inventory', 'orders', 'companyProfile'];
+      result.inventoryStats = loadInventoryRouteStats(d, options.date);
+      result.moduleKeys = ['users', 'inventory', 'inventoryStats'];
     } else if (moduleKey === 'pr-management') {
+      result.companyProfile = {};
       result.prList = loadPrList();
-      result.orders = loadOrders();
-      result.moduleKeys = ['users', 'prList', 'orders', 'companyProfile'];
+      Object.assign(result, loadPrRouteMetrics(d, result.prList, options.date));
+      result.moduleKeys = ['users', 'prList', 'prStats', 'referralCounts'];
     } else if (moduleKey === 'clinical-services') {
       return loadClinicalServicesData();
     } else if (moduleKey === 'settings') {
-      // users and companyProfile are already loaded.
+      // Settings is the only module route that needs the editable logo blob.
+      result.companyProfile = mapCompanyProfileRow(profile) || {};
     } else if (moduleKey === 'expenses') {
       result.expenses = loadExpensesFromDb(d);
-      result.orders = loadOrders();
-      result.moduleKeys = ['users', 'expenses', 'orders', 'companyProfile'];
+      result.expenseAnalytics = loadExpenseRouteMetrics(d, options.date);
+      result.moduleKeys = ['users', 'expenses', 'expenseAnalytics', 'companyProfile'];
     } else if (moduleKey === 'drafts') {
       result.drafts = loadDrafts();
       result.moduleKeys = ['users', 'drafts', 'companyProfile'];

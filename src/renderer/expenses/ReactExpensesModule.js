@@ -230,11 +230,11 @@ function MiniChart({ title, rows, type = "bar" }) {
   );
 }
 
-function ExpenseAnalyticsStrip({ expenses, orders }) {
+function ExpenseAnalyticsStrip({ expenses, orders, analytics }) {
   const categories = expenseCategoryTotals(expenses);
   const trend = expenseTrend(expenses).slice(-8);
   const monthly = expenseTrend(expenses, "month").slice(-8);
-  const profit = calculateProfitMetrics(orders, expenses);
+  const profit = analytics || calculateProfitMetrics(orders, expenses);
   return h(motion.section, { className: "expense-panel expense-analytics-panel", ...sectionMotion, transition: { ...sectionMotion.transition, delay: 0.22 } },
     h("div", { className: "expense-section-header" },
       h("div", null, h("h3", null, "Expense Analytics"), h("p", null, "Category, trend, and profit snapshot")),
@@ -281,7 +281,7 @@ function ReactExpensesModule({ currentUser, electronAPI, initialData }) {
     else setLoading(true);
     setError("");
     try {
-      const nextData = await loadExpenseData(electronAPI);
+      const nextData = await loadExpenseData(electronAPI, { date: selectedDate });
       if (requestId !== loadRequestRef.current) return;
       setData(nextData);
       hasLoadedRef.current = true;
@@ -295,7 +295,7 @@ function ReactExpensesModule({ currentUser, electronAPI, initialData }) {
     }
   }
 
-  React.useEffect(() => { load(); }, []);
+  React.useEffect(() => { load(); }, [selectedDate]);
 
   async function persist(result) {
     const operation = String(result.audit?.action || "").startsWith("CREATE") ? "create" : String(result.audit?.action || "").startsWith("DELETE") ? "delete" : "update";
@@ -307,11 +307,15 @@ function ReactExpensesModule({ currentUser, electronAPI, initialData }) {
       auditLog: appendAuditLog(data.auditLog, result.audit, user)
     };
     setData(nextData);
+    // Re-read this route's compact order-derived metrics after commit. This
+    // avoids retaining historical orders solely to refresh the profit strip.
+    const refreshed = await loadExpenseData(electronAPI, { date: selectedDate });
+    setData(refreshed);
     if (typeof window !== "undefined") {
-      window.SilhouetteReactData = nextData;
-      window.dispatchEvent(new CustomEvent("silhouette-data-updated", { detail: { data: nextData } }));
+      window.SilhouetteReactData = refreshed;
+      window.dispatchEvent(new CustomEvent("silhouette-data-updated", { detail: { data: refreshed } }));
     }
-    return nextData;
+    return refreshed;
   }
 
   async function handleSave(form) {
@@ -407,7 +411,7 @@ function ReactExpensesModule({ currentUser, electronAPI, initialData }) {
       onEdit: (expense) => setModal({ mode: "edit", expense }),
       onDelete: handleDelete
     }),
-    h(ExpenseAnalyticsStrip, { expenses, orders: data.orders || [] }),
+    h(ExpenseAnalyticsStrip, { expenses, orders: data.orders || [], analytics: data.expenseAnalytics || null }),
     modal ? h(ExpenseModal, {
       mode: modal.mode,
       expense: modal.expense,

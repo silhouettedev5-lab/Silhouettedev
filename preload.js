@@ -15,7 +15,7 @@ contextBridge.exposeInMainWorld("electronAPI", {
   mutateClinicalServices: (payload) => ipcRenderer.invoke("mutate-clinical-services", payload || {}),
   updateRecordOrder: (payload) => ipcRenderer.invoke("update-record-order", payload || {}),
   deleteRecordOrder: (payload) => ipcRenderer.invoke("delete-record-order", payload || {}),
-  loadAnalysisData: () => ipcRenderer.invoke("load-analysis-data"),
+  loadAnalysisData: (options) => ipcRenderer.invoke("load-analysis-data", options || {}),
   createUserAccount: (payload) => ipcRenderer.invoke("create-user-account", payload || {}),
   createBilling: (payload) => ipcRenderer.invoke("create-billing", payload || {}),
   createDraft: (payload) => ipcRenderer.invoke("create-draft", payload || {}),

@@ -15,11 +15,11 @@ function loaderCountSummary(data = {}) {
   ].join(" ");
 }
 
-async function loadAnalysisData(electronAPI) {
+async function loadAnalysisData(electronAPI, options = {}) {
   const api = getElectronAPI(electronAPI);
   const loader = typeof api.loadAnalysisData === "function" ? "api.loadAnalysisData" : "api.loadData fallback";
   console.info(`[LOADER] Analysis started loader=${loader}`);
-  const data = typeof api.loadAnalysisData === "function" ? await api.loadAnalysisData() : await api.loadData();
+  const data = typeof api.loadAnalysisData === "function" ? await api.loadAnalysisData(options) : await api.loadData();
   const result = {
     users: data.users || [],
     prList: data.prList || [],
@@ -29,6 +29,7 @@ async function loadAnalysisData(electronAPI) {
     expenses: data.expenses || [],
     auditLog: data.auditLog || [],
     companyProfile: data.companyProfile || {},
+    analytics: data.analytics || null,
     analysisOnly: Boolean(data.analysisOnly)
   };
   console.info(`[LOADER] Analysis rows returned ${loaderCountSummary(result)}`);

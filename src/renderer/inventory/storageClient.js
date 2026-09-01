@@ -16,12 +16,12 @@ function loaderCountSummary(data = {}) {
   ].join(" ");
 }
 
-async function loadInventoryData(electronAPI) {
+async function loadInventoryData(electronAPI, options = {}) {
   const api = getElectronAPI(electronAPI);
   const loader = typeof api.loadModuleData === "function" ? "api.loadModuleData(inventory)" : "api.loadData";
   console.info(`[LOADER] Inventory started loader=${loader}`);
   const data = typeof api.loadModuleData === "function"
-    ? await api.loadModuleData("inventory")
+    ? await api.loadModuleData("inventory", { date: options.date })
     : await api.loadData();
   const result = {
     users: data.users || [],
@@ -30,6 +30,7 @@ async function loadInventoryData(electronAPI) {
     drafts: data.drafts || [],
     orders: data.orders || [],
     auditLog: data.auditLog || [],
+    inventoryStats: data.inventoryStats || null,
     companyProfile: data.companyProfile || {},
     moduleData: data.moduleData === true,
     moduleName: data.moduleName || "inventory",

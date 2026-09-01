@@ -554,7 +554,7 @@ function mutateClinicalServicesInWorker(payload) {
   });
 }
 
-function loadAnalysisDataInWorker() {
+function loadAnalysisDataInWorker(options = {}) {
   return new Promise((resolve, reject) => {
     const worker = getSaveWorker();
     const id = ++saveWorkerRequestId;
@@ -563,6 +563,7 @@ function loadAnalysisDataInWorker() {
     worker.send({
       type: "load-analysis-data",
       id,
+      options: options || {},
       paths: {
         userDataPath: app.getPath("userData"),
         legacyFilePath: getLegacyFilePath()
@@ -907,12 +908,12 @@ ipcMain.handle("mutate-clinical-services", async (event, payload) => {
   }
 });
 
-ipcMain.handle("load-analysis-data", async () => {
+ipcMain.handle("load-analysis-data", async (event, options) => {
   try {
     const startedAt = Date.now();
     logPerf("ipc load-analysis-data started");
     await flushQueuedSaveBeforeLoad();
-    const data = await loadAnalysisDataInWorker();
+    const data = await loadAnalysisDataInWorker(options || {});
     logPerf("ipc load-analysis-data completed", `duration=${Date.now() - startedAt}ms orders=${Array.isArray(data.orders) ? data.orders.length : 0} auditLog=${Array.isArray(data.auditLog) ? data.auditLog.length : 0}`);
     return data || {};
   } catch (error) {
