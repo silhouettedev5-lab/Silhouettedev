@@ -90,6 +90,22 @@ function filterInventory(inventory, filters = {}) {
   return sortInventory(filtered, filters.sortBy || "legacy");
 }
 
+const INVENTORY_PAGE_SIZE = 25;
+
+function paginateRows(rows, page = 1, pageSize = INVENTORY_PAGE_SIZE) {
+  const total = (rows || []).length;
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const safePage = Math.min(Math.max(1, Number(page) || 1), totalPages);
+  const start = (safePage - 1) * pageSize;
+  return {
+    rows: (rows || []).slice(start, start + pageSize),
+    page: safePage,
+    pageSize,
+    total,
+    totalPages
+  };
+}
+
 function groupInventoryByCategory(inventory) {
   return (inventory || []).reduce((groups, item) => {
     const category = item.category || "Uncategorized";
@@ -323,6 +339,7 @@ function appendAuditLog(auditLog, audit, currentUser, now = new Date()) {
 }
 
 module.exports = {
+  INVENTORY_PAGE_SIZE,
   addRowNumbers,
   appendAuditLog,
   calculateDailyAndYearlyTestData,
@@ -336,6 +353,7 @@ module.exports = {
   getInventoryCategories,
   groupInventoryByCategory,
   normalizeInventoryItem,
+  paginateRows,
   renameCategory,
   searchInventory,
   sortInventory,

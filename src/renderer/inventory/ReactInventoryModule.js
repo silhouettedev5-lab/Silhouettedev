@@ -2,8 +2,9 @@
 
 const React = require("react");
 const ReactDOM = require("react-dom");
+const { ClipboardList, Activity, Wallet } = require("lucide-react");
 const {
-  addRowNumbers,
+  INVENTORY_PAGE_SIZE,
   appendAuditLog,
   calculateInventoryStats,
   canEditInventory,
@@ -12,15 +13,16 @@ const {
   filterInventory,
   formatCurrency,
   getInventoryCategories,
-  groupInventoryByCategory,
+  paginateRows,
   renameCategory,
   updateInventoryItem
 } = require("./inventoryLogic");
 const { loadInventoryData } = require("./storageClient");
 const { AssemblyLoader } = require("../shared/CardComponents");
-const { ResponsiveTableContainer } = require("../shared/ResponsiveTableContainer");
+const { DataTablePagination } = require("../shared/DataTablePagination");
 
 const h = React.createElement;
+const DEFAULT_INVENTORY_FILTERS = { searchQuery: "", category: "all", sortBy: "legacy", view: "all" };
 
 function escapeCsv(value) {
   return `"${String(value ?? "").replace(/"/g, '""')}"`;
@@ -71,18 +73,21 @@ function renderPortal(node) {
   return node;
 }
 
-function StatCard({ label, value, subtext }) {
-  return h("div", { className: "inventory-stat-card" },
-    h("div", { className: "inventory-stat-label" }, label),
+function StatCard({ label, value, subtext, icon, tone = "blue" }) {
+  return h("div", { className: `inventory-stat-card sil-ui-inv-kpi tone-${tone}` },
+    h("div", { className: "sil-ui-inv-kpi-top" },
+      icon ? h("span", { className: "sil-ui-inv-kpi-icon" }, h(icon, { size: 15, "aria-hidden": "true" })) : null,
+      h("span", { className: "inventory-stat-label" }, label)
+    ),
     h("div", { className: "inventory-stat-value" }, value),
-    subtext ? h("div", { className: "inventory-stat-subtext" }, subtext) : null
+    h("div", { className: "inventory-stat-subtext" }, subtext || " ")
   );
 }
 
-function InventoryFilters({ filters, categories, onChange }) {
-  return h("section", { className: "inventory-panel" },
+function InventoryFilters({ filters, categories, onChange, onReset }) {
+  return h("section", { className: "inventory-panel sil-ui-inv-toolbar" },
     h("div", { className: "inventory-filter-grid" },
-      h("label", null, "Search for a Test or Service",
+      h("label", { className: "sil-ui-inv-search-field" }, "Search for a Test or Service",
         h("input", {
           type: "text",
           value: filters.searchQuery || "",
@@ -110,6 +115,9 @@ function InventoryFilters({ filters, categories, onChange }) {
           h("option", { value: "price" }, "Price Low to High"),
           h("option", { value: "price-desc" }, "Price High to Low")
         )
+      ),
+      h("label", null, " ",
+        h("button", { type: "button", className: "react-secondary-button", onClick: onReset }, "Reset")
       )
     )
   );
@@ -188,7 +196,7 @@ function CategoryManagementModal({ inventory, currentCategory, onSelectCategory,
       h("div", { className: "inventory-category-modal-body" },
         h("p", { className: "inventory-muted" }, "Rename test categories across the application. This change will update all tests under the specified category."),
         h("div", { className: "inventory-category-grid" },
-          h(ResponsiveTableContainer, { label: "Inventory categories table" }, h("table", { className: "inventory-table" },
+          h("div", { className: "sil-ui-inv-table-scroll", role: "region", "aria-label": "Inventory categories table", tabIndex: 0 }, h("table", { className: "inventory-table" },
             h("thead", null, h("tr", null,
               h("th", null, "Category Name"),
               h("th", null, "Tests"),
@@ -224,36 +232,31 @@ function CategoryManagementModal({ inventory, currentCategory, onSelectCategory,
   ));
 }
 
-function InventoryTable({ inventory, canEdit, onEdit, onDelete }) {
-  const groups = groupInventoryByCategory(inventory);
-  const categories = Object.keys(groups);
-  if (categories.length === 0) {
-    return h("div", { className: "inventory-empty" }, "No inventory items found.");
+function InventoryTable({ paged, canEdit, onEdit, onDelete }) {
+  if (paged.rows.length === 0) {
+    return h("div", { className: "inventory-empty sil-ui-inv-empty" }, "No tests match your filters.");
   }
-  return h(ResponsiveTableContainer, { className: "inventory-table-wrapper", label: "Inventory and test pricing table" },
-    h("table", { className: "inventory-table" },
+  return h("div", { className: "sil-ui-inv-table-scroll", role: "region", "aria-label": "Inventory and test pricing table", tabIndex: 0 },
+    h("table", { className: "inventory-table sil-ui-inv-table" },
       h("thead", null, h("tr", null,
+        h("th", { className: "sil-ui-row-number-cell" }, "#"),
         h("th", null, "Test Name"),
         h("th", null, "Category"),
-        h("th", { className: "right" }, "Price"),
+        h("th", { className: "right sil-ui-numeric-cell" }, "Price"),
         canEdit ? h("th", null, "Actions") : null
       )),
-      h("tbody", null, categories.flatMap((category) => [
-        h("tr", { key: `category-${category}`, className: "inventory-category-row" },
-          h("td", { colSpan: canEdit ? 4 : 3 }, category)
-        ),
-        ...addRowNumbers(groups[category], "name").map((item) => h("tr", { key: `item-${item.id}` },
-          h("td", null, h("strong", null, item.displayLabel)),
-          h("td", null, h("span", { className: "inventory-badge" }, item.category)),
-          h("td", { className: "right strong" }, formatCurrency(item.price)),
-          canEdit ? h("td", null,
-            h("div", { className: "inventory-actions" },
-              h("button", { type: "button", className: "react-primary-button", onClick: () => onEdit(item) }, "Edit Price"),
-              h("button", { type: "button", className: "react-secondary-button danger", onClick: () => onDelete(item.id) }, "Delete")
-            )
-          ) : null
-        ))
-      ]))
+      h("tbody", null, paged.rows.map((item, index) => h("tr", { key: `item-${item.id}` },
+        h("td", { className: "sil-ui-row-number-cell" }, ((paged.page - 1) * paged.pageSize) + index + 1),
+        h("td", null, h("strong", null, item.name)),
+        h("td", null, h("span", { className: "inventory-badge" }, item.category)),
+        h("td", { className: "right strong sil-ui-numeric-cell" }, formatCurrency(item.price)),
+        canEdit ? h("td", null,
+          h("div", { className: "inventory-actions" },
+            h("button", { type: "button", className: "react-secondary-button", onClick: () => onEdit(item) }, "Edit"),
+            h("button", { type: "button", className: "react-secondary-button danger", onClick: () => onDelete(item.id) }, "Delete")
+          )
+        ) : null
+      )))
     )
   );
 }
@@ -271,7 +274,8 @@ function ReactInventoryModule({ currentUser, electronAPI, initialData, appDate =
   const [loading, setLoading] = React.useState(!initialData);
   const [refreshing, setRefreshing] = React.useState(false);
   const [error, setError] = React.useState(null);
-  const [filters, setFilters] = React.useState({ searchQuery: "", category: "all", sortBy: "legacy", view: "all" });
+  const [filters, setFilters] = React.useState(DEFAULT_INVENTORY_FILTERS);
+  const [page, setPage] = React.useState(1);
   const [showAddForm, setShowAddForm] = React.useState(false);
   const [editingItem, setEditingItem] = React.useState(null);
   const [showCategories, setShowCategories] = React.useState(false);
@@ -313,6 +317,10 @@ function ReactInventoryModule({ currentUser, electronAPI, initialData, appDate =
   React.useEffect(() => {
     load();
   }, [appDate]);
+
+  React.useEffect(() => {
+    setPage(1);
+  }, [filters.searchQuery, filters.category, filters.sortBy]);
 
   React.useEffect(() => {
     if (!data) return;
@@ -393,6 +401,7 @@ function ReactInventoryModule({ currentUser, electronAPI, initialData, appDate =
   const editable = canEditInventory(user);
   const filteredInventory = filterInventory(data.inventory, filters);
   console.info(`[LOADER] Inventory post-load filter sourceRows=${Array.isArray(data.inventory) ? data.inventory.length : 0} displayedRows=${filteredInventory.length} filters=${JSON.stringify(filters)}`);
+  const paged = paginateRows(filteredInventory, page, INVENTORY_PAGE_SIZE);
   const categories = getInventoryCategories(data.inventory);
   const stats = data.inventoryStats
     ? {
@@ -412,25 +421,30 @@ function ReactInventoryModule({ currentUser, electronAPI, initialData, appDate =
 
   return h("section", { className: "react-inventory" },
     h("div", { className: "inventory-title-row" },
-      h("h2", null, "Inventory & Test Pricing"),
+      h("div", null,
+        h("h2", null, "Inventory & Test Pricing"),
+        h("p", { className: "module-muted" }, "Manage billable tests, categories, and pricing used across billing.")
+      ),
       h("div", { className: "inventory-actions export-action-bar" },
         h("label", { className: "export-date-field" }, "Calendar Filter", h("input", { type: "date", value: reportDate, onChange: (event) => setReportDate(event.target.value) })),
         h("button", { type: "button", className: "react-secondary-button", onClick: () => downloadTextFile(`inventory_${reportDate}.csv`, buildInventoryCsv(filteredInventory.length ? filteredInventory : data.inventory)) }, "Download"),
         h("button", { type: "button", className: "react-secondary-button", onClick: () => openInventoryPreview("html") }, "Export"),
         h("button", { type: "button", className: "react-secondary-button", onClick: () => downloadTextFile(`inventory_excel_${reportDate}.csv`, buildInventoryCsv(filteredInventory.length ? filteredInventory : data.inventory), "application/vnd.ms-excel") }, "Excel"),
-        refreshing ? h("span", { className: "module-muted", role: "status" }, "Updating...") : null,
+        h("button", { type: "button", className: "react-secondary-button", onClick: load, disabled: refreshing }, "Refresh"),
+        // Always reserve this small status region. Mounting it only while a
+        // refresh is active made the wrapping action toolbar change height.
+        h("span", { className: `sil-ui-inv-status-slot${refreshing ? " is-visible" : ""}`, role: "status", "aria-live": "polite" }, refreshing ? "Updating..." : ""),
         editable ? h(React.Fragment, null,
-        h("button", { type: "button", className: "react-secondary-button", onClick: () => setShowCategories(true) }, "Edit Category"),
-        h("button", { type: "button", className: "react-primary-button", onClick: () => setShowAddForm((shown) => !shown) }, showAddForm ? "Cancel" : "+ Add New Test"),
-        h("button", { type: "button", className: "react-secondary-button", onClick: load, disabled: refreshing }, "Refresh")
-        ) : h("button", { type: "button", className: "react-secondary-button", onClick: load, disabled: refreshing }, "Refresh")
+          h("button", { type: "button", className: "react-secondary-button", onClick: () => setShowCategories(true) }, "Edit Category"),
+          h("button", { type: "button", className: "react-primary-button", onClick: () => setShowAddForm((shown) => !shown) }, showAddForm ? "Cancel" : "+ Add New Test")
+        ) : null
       )
     ),
     error ? h("div", { className: "module-error" }, error) : null,
     h("div", { className: "inventory-stat-grid" },
-      h(StatCard, { label: "Total Tests Available", value: String(stats.totalTests), subtext: "Different test services offered" }),
-      h(StatCard, { label: "Most Done Tests", value: stats.mostDoneToday.name, subtext: `Today: ${stats.mostDoneToday.count} order${stats.mostDoneToday.count === 1 ? "" : "s"} | This Year: ${stats.mostDoneYearly.name} (${stats.mostDoneYearly.count})` }),
-      h(StatCard, { label: "Revenue from Tests", value: formatCurrency(stats.dailyRevenue), subtext: `This Year: ${formatCurrency(stats.yearlyRevenue)}` })
+      h(StatCard, { label: "Total Tests Available", value: String(stats.totalTests), subtext: "Different test services offered", icon: ClipboardList, tone: "blue" }),
+      h(StatCard, { label: "Most Done Tests", value: stats.mostDoneToday.name, subtext: `Today: ${stats.mostDoneToday.count} order${stats.mostDoneToday.count === 1 ? "" : "s"} | This Year: ${stats.mostDoneYearly.name} (${stats.mostDoneYearly.count})`, icon: Activity, tone: "cyan" }),
+      h(StatCard, { label: "Revenue from Tests", value: formatCurrency(stats.dailyRevenue), subtext: `This Year: ${formatCurrency(stats.yearlyRevenue)}`, icon: Wallet, tone: "green" })
     ),
     showAddForm ? h(InventoryForm, {
       title: "Add New Inventory Item",
@@ -440,14 +454,23 @@ function ReactInventoryModule({ currentUser, electronAPI, initialData, appDate =
     h(InventoryFilters, {
       filters,
       categories,
-      onChange: (patch) => setFilters((previous) => ({ ...previous, ...patch }))
+      onChange: (patch) => setFilters((previous) => ({ ...previous, ...patch })),
+      onReset: () => setFilters(DEFAULT_INVENTORY_FILTERS)
     }),
-    h("section", { className: "inventory-panel" },
+    h("section", { className: "inventory-panel sil-ui-inv-table-card" },
       h(InventoryTable, {
-        inventory: filteredInventory,
+        paged,
         canEdit: editable,
         onEdit: setEditingItem,
         onDelete: handleDelete
+      }),
+      h(DataTablePagination, {
+        page: paged.page,
+        pageSize: paged.pageSize,
+        total: paged.total,
+        totalPages: paged.totalPages,
+        onPageChange: setPage,
+        itemLabel: "tests"
       })
     ),
     editingItem ? renderPortal(h("div", { className: "modal-overlay react-fullscreen-modal", onClick: () => setEditingItem(null) },

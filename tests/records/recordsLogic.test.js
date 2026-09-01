@@ -201,4 +201,16 @@ test("React records module renders route content", () => {
   assert.match(html, /Patient Records/);
   assert.match(html, /Daily Log/);
   assert.match(html, /Ada Patient/);
+  assert.match(html, /Patient records table/);
+  assert.match(html, /Payment Status/);
+});
+
+test("Records table keeps database-page metadata in its local pagination footer", () => {
+  const html = renderToString(React.createElement(ReactRecordsModule, {
+    currentUser: { fullName: "Test Staff", role: "Staff" },
+    initialData: { orders, inventory: [], users: [], prList: [], drafts: [], auditLog: [], companyProfile: {}, recordsPage: true, page: 0, pageSize: 50, total: 103, totalPages: 3 },
+    appDate: new Date("2026-05-24T12:00:00.000Z")
+  }));
+  assert.match(html, /Showing 1-50 of 103 records/);
+  assert.match(html, /aria-current="page"/);
 });

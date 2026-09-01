@@ -2,7 +2,7 @@
 
 const React = require("react");
 const ReactDOM = require("react-dom");
-const { motion } = require("framer-motion");
+const { motion, useReducedMotion, useAnimation } = require("framer-motion");
 const {
   AlertTriangle,
   BarChart3,
@@ -26,11 +26,18 @@ const {
   buildDashboardViewModel,
   changeDailySummaryDate,
   formatCurrency,
+  getExpenseCategoryBreakdown,
+  getHourlyRevenueBuckets,
   getPatientsByPaymentMethod,
-  getQuickStatPatients
+  getQuickStatPatients,
+  getTestRecordsByCategory,
+  toDateString
 } = require("./dashboardLogic");
-const { loadDashboardData } = require("./storageClient");
+const { loadDashboardData, loadDashboardAuditPage } = require("./storageClient");
 const { ResponsiveTableContainer } = require("../shared/ResponsiveTableContainer");
+const { RevenueTrendChart, PaymentMethodChart, ExpenseProfitChart, TestCategoryChart } = require("./DashboardCharts");
+const { DashboardDetailModal } = require("./DashboardDetailModal");
+const { buildAuditViewModel } = require("../audit/auditLogic");
 
 const h = React.createElement;
 
@@ -48,6 +55,40 @@ const sectionMotion = {};
 const cardMotion = {
   whileHover: { y: -2 },
   transition: { duration: 0.12 }
+};
+
+// One-time post-login "assembly" reveal: plays once per login session (not
+// on every filter change, refresh, or route revisit), and is skipped
+// entirely under prefers-reduced-motion - but the flag is still set in that
+// case, so a later motion-enabled tab in the same session doesn't
+// unexpectedly play it. Cleared on logout by App.jsx's handleLogout.
+const DASHBOARD_ASSEMBLY_FLAG_KEY = "silhouette.dashboardAssemblyShown";
+
+function hasPlayedDashboardAssembly() {
+  try {
+    return typeof window !== "undefined" && window.sessionStorage.getItem(DASHBOARD_ASSEMBLY_FLAG_KEY) === "1";
+  } catch (_) {
+    return true;
+  }
+}
+
+function markDashboardAssemblyPlayed() {
+  try {
+    if (typeof window !== "undefined") window.sessionStorage.setItem(DASHBOARD_ASSEMBLY_FLAG_KEY, "1");
+  } catch (_) {
+    // Best-effort local preference only.
+  }
+}
+
+const assemblyContainerMotion = {
+  variants: { hidden: {}, visible: { transition: { staggerChildren: 0.09, delayChildren: 0.05 } } }
+};
+
+const assemblyItemMotion = {
+  variants: {
+    hidden: { opacity: 0, y: 14 },
+    visible: { opacity: 1, y: 0, transition: { duration: 0.32, ease: "easeOut" } }
+  }
 };
 
 const QUICK_STAT_META = {
@@ -355,9 +396,10 @@ function PaymentMethodModal({ method, date, patients, onClose }) {
   const content = patients.length === 0
     ? h("div", { className: "dashboard-empty" }, `No patients paid via ${method.charAt(0).toUpperCase() + method.slice(1)} on this date.`)
     : h(ResponsiveTableContainer, { className: "dashboard-modal-table-wrap", label: `${labels[method]} patient table` },
-      h("table", { className: "dashboard-table" },
+      h("table", { className: "dashboard-table sil-ui-numbered-table" },
         h("thead", null,
           h("tr", null,
+            h("th", { className: "sil-ui-row-number-cell" }, "#"),
             h("th", null, "Patient Name"),
             h("th", null, "Patient ID"),
             h("th", { style: { textAlign: "right" } }, "Amount Paid"),
@@ -368,6 +410,7 @@ function PaymentMethodModal({ method, date, patients, onClose }) {
         ),
         h("tbody", null,
           patients.map((patient, index) => h("tr", { key: `${patient.name}-${index}` },
+            h("td", { className: "sil-ui-row-number-cell" }, index + 1),
             h("td", null, h("strong", null, patient.name)),
             h("td", null, patient.pid),
             h("td", { style: { textAlign: "right" } }, formatCurrency(patient.amount)),
@@ -378,11 +421,11 @@ function PaymentMethodModal({ method, date, patients, onClose }) {
         )
       )
     );
-  return renderPortal(h("div", { className: "modal-overlay react-fullscreen-modal", onClick: onClose },
+  return renderPortal(h("div", { className: "modal-overlay react-fullscreen-modal sil-ui-modal-overlay", onClick: onClose },
     h("div", { className: "modal-content dashboard-stat-modal dashboard-payment-modal", onClick: (event) => event.stopPropagation() },
       h("div", { className: "dashboard-modal-header" },
         h("h3", null, labels[method]),
-        h("button", { type: "button", className: "react-secondary-button", onClick: onClose }, "Close")
+        h("button", { type: "button", className: "sil-ui-modal-close", onClick: onClose, "aria-label": "Close" }, "×")
       ),
       h("div", { className: "dashboard-help-text" }, `Date: ${date.toLocaleDateString("en-CA")} - Total: ${formatCurrency(total)} - Patients: ${patients.length}`),
       content
@@ -404,9 +447,10 @@ function QuickStatModal({ statType, patients, onClose }) {
   const content = patients.length === 0
     ? h("div", { className: "dashboard-empty" }, "No data available for this category.")
     : h(ResponsiveTableContainer, { className: "dashboard-modal-table-wrap", label: `${labels[statType] || "Dashboard details"} table` },
-      h("table", { className: "dashboard-table" },
+      h("table", { className: "dashboard-table sil-ui-numbered-table" },
         h("thead", null,
           h("tr", null,
+            h("th", { className: "sil-ui-row-number-cell" }, "#"),
             h("th", null, "Patient Name"),
             h("th", null, "Patient ID"),
             h("th", { style: { textAlign: "right" } }, statType === "discounts" ? "Discount" : statType === "outstanding" ? "Outstanding Balance" : "Amount"),
@@ -416,6 +460,7 @@ function QuickStatModal({ statType, patients, onClose }) {
         ),
         h("tbody", null,
           patients.map((patient, index) => h("tr", { key: `${patient.name}-${index}` },
+            h("td", { className: "sil-ui-row-number-cell" }, index + 1),
             h("td", null, h("strong", null, patient.name)),
             h("td", null, patient.pid),
             h("td", { style: { textAlign: "right" } }, formatCurrency(patient.discount || patient.balance || patient.amount || 0)),
@@ -425,11 +470,11 @@ function QuickStatModal({ statType, patients, onClose }) {
         )
       )
     );
-  return renderPortal(h("div", { className: "modal-overlay react-fullscreen-modal", onClick: onClose },
+  return renderPortal(h("div", { className: "modal-overlay react-fullscreen-modal sil-ui-modal-overlay", onClick: onClose },
     h("div", { className: "modal-content dashboard-stat-modal dashboard-quick-modal", onClick: (event) => event.stopPropagation() },
       h("div", { className: "dashboard-modal-header" },
         h("h3", null, labels[statType] || "Details"),
-        h("button", { type: "button", className: "react-secondary-button", onClick: onClose }, "Close")
+        h("button", { type: "button", className: "sil-ui-modal-close", onClick: onClose, "aria-label": "Close" }, "×")
       ),
       h("div", { className: "dashboard-help-text" }, `${countLabel}: ${patients.length} - Total: ${formatCurrency(total)}`),
       content
@@ -438,7 +483,12 @@ function QuickStatModal({ statType, patients, onClose }) {
 }
 
 
-function ExpenseProfitModal({ statType, cards, expenses, orders, date, onClose }) {
+// Every value shown here reads directly from the same `cards` object the
+// KPI tiles render (never a re-derived sum over `orders`/`expenses`), so
+// this modal can never disagree with the KPI it was opened from. `date` is
+// required - the selected working date is always shown explicitly, never a
+// silent "today" fallback.
+function ExpenseProfitModal({ statType, cards, expenses, date, onClose }) {
   if (!statType) return null;
   const labels = {
     todaysExpenses: "Today's Expenses",
@@ -446,46 +496,66 @@ function ExpenseProfitModal({ statType, cards, expenses, orders, date, onClose }
     monthlyExpenses: "Monthly Expenses",
     monthlyProfit: "Monthly Profit"
   };
-  const selectedDate = new Date(date || new Date());
-  const sameDay = (value) => {
-    const next = new Date(value);
-    return !Number.isNaN(next.getTime()) && next.toISOString().slice(0, 10) === selectedDate.toISOString().slice(0, 10);
-  };
-  const sameMonth = (value) => {
-    const next = new Date(value);
-    return !Number.isNaN(next.getTime()) && next.getMonth() === selectedDate.getMonth() && next.getFullYear() === selectedDate.getFullYear();
-  };
   const monthly = statType === "monthlyExpenses" || statType === "monthlyProfit";
-  const expenseRows = (expenses || []).filter(Boolean).filter((expense) => monthly ? sameMonth(expense?.date) : sameDay(expense?.date));
-  const revenueRows = (orders || []).filter(Boolean).filter((order) => monthly ? sameMonth(order?.date) : sameDay(order?.date));
-  const revenue = revenueRows.reduce((sum, order) => sum + Number(order?.total || 0), 0);
-  const spend = expenseRows.reduce((sum, expense) => sum + Number(expense?.amount || 0), 0);
-  const profit = revenue - spend;
-  return renderPortal(h("div", { className: "modal-overlay react-fullscreen-modal", onClick: onClose },
+  const spend = Number((monthly ? cards.monthlyExpenses : cards.todaysExpenses) || 0);
+  const profit = Number((monthly ? cards.monthlyProfit : cards.todaysProfit) || 0);
+  const revenue = spend + profit;
+  const expenseRows = monthly ? [] : (expenses || []).filter(Boolean);
+  const dateLabel = date.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", year: "numeric" });
+  return renderPortal(h("div", { className: "modal-overlay react-fullscreen-modal sil-ui-modal-overlay", onClick: onClose },
     h("div", { className: "modal-content dashboard-stat-modal dashboard-expense-profit-modal", onClick: (event) => event.stopPropagation() },
       h("div", { className: "dashboard-modal-header" },
-        h("div", null, h("h3", null, labels[statType] || "Expense Details"), h("p", { className: "module-muted" }, monthly ? "Current month summary" : "Current day summary")),
-        h("button", { type: "button", className: "react-secondary-button", onClick: onClose }, "Close")
+        h("div", null, h("h3", null, labels[statType] || "Expense Details"), h("p", { className: "module-muted" }, monthly ? `Month containing ${dateLabel}` : dateLabel)),
+        h("button", { type: "button", className: "sil-ui-modal-close", onClick: onClose, "aria-label": "Close" }, "×")
       ),
       h("div", { className: "module-stat-grid" },
         h("div", { className: "module-stat-card" }, h("div", { className: "module-stat-label" }, "Revenue"), h("div", { className: "module-stat-value" }, formatCurrency(revenue))),
         h("div", { className: "module-stat-card" }, h("div", { className: "module-stat-label" }, "Expenses"), h("div", { className: "module-stat-value" }, formatCurrency(spend))),
         h("div", { className: "module-stat-card" }, h("div", { className: "module-stat-label" }, "Net Profit"), h("div", { className: "module-stat-value" }, formatCurrency(profit)))
       ),
-      expenseRows.length === 0 ? h("div", { className: "dashboard-empty" }, "No expense rows found for this period.") : h(ResponsiveTableContainer, { className: "dashboard-modal-table-wrap", label: "Expense rows table" },
-        h("table", { className: "dashboard-table" },
-          h("thead", null, h("tr", null, h("th", null, "Date"), h("th", null, "Purpose"), h("th", null, "Category"), h("th", { style: { textAlign: "right" } }, "Amount"))),
-          h("tbody", null, expenseRows.map((expense) => h("tr", { key: expense.id },
-            h("td", null, expense.date),
-            h("td", null, h("strong", null, expense.purpose)),
-            h("td", null, expense.category),
-            h("td", { style: { textAlign: "right" } }, formatCurrency(expense.amount))
-          )))
-        )
+      monthly
+        ? h("p", { className: "module-muted" }, "Line-item detail for the full month is available in the Expenses module.")
+        : (expenseRows.length === 0 ? h("div", { className: "dashboard-empty" }, `No expenses recorded for ${dateLabel}.`) : h(ResponsiveTableContainer, { className: "dashboard-modal-table-wrap", label: "Expense rows table" },
+          h("table", { className: "dashboard-table sil-ui-numbered-table" },
+            h("thead", null, h("tr", null, h("th", { className: "sil-ui-row-number-cell" }, "#"), h("th", null, "Date"), h("th", null, "Purpose"), h("th", null, "Category"), h("th", { style: { textAlign: "right" } }, "Amount"))),
+            h("tbody", null, expenseRows.map((expense, index) => h("tr", { key: expense.id },
+              h("td", { className: "sil-ui-row-number-cell" }, index + 1),
+              h("td", null, expense.date),
+              h("td", null, h("strong", null, expense.purpose)),
+              h("td", null, expense.category),
+              h("td", { style: { textAlign: "right" } }, formatCurrency(expense.amount))
+            )))
+          )
+        ))
+    )
+  ));
+}
+// Shown when a non-Admin tries to proceed from the Dashboard's audit
+// preview into the main Audit management page (edit/delete-capable). Staff
+// can already view the selected-day audit preview and its detail modal on
+// the Dashboard - this only blocks the deeper admin-only destination.
+function AdminAccessRequiredModal({ open, onClose }) {
+  if (!open) return null;
+  return renderPortal(h("div", { className: "modal-overlay sil-ui-modal-overlay", onClick: onClose },
+    h("div", {
+      className: "modal-content dashboard-stat-modal sil-ui-detail-modal sil-ui-message-modal",
+      onClick: (event) => event.stopPropagation(),
+      role: "dialog",
+      "aria-modal": "true",
+      "aria-label": "Admin access required"
+    },
+      h("div", { className: "dashboard-modal-header" },
+        h("div", null, h("h3", null, "Admin access required")),
+        h("button", { type: "button", className: "sil-ui-modal-close", onClick: onClose, "aria-label": "Close" }, "×")
+      ),
+      h("p", { className: "module-muted" }, "The full Audit management page includes edit and delete actions and is limited to Admin accounts. Log in as an Admin to open it."),
+      h("div", { className: "modal-footer-actions" },
+        h("button", { type: "button", className: "react-primary-button", onClick: onClose }, "Got it")
       )
     )
   ));
 }
+
 function DashboardSkeleton() {
   return h("section", { className: "react-dashboard dashboard-reveal" },
     h("div", { className: "dashboard-title-row" },
@@ -512,6 +582,389 @@ function dashboardDataCountSummary(data = {}) {
   ].join(" ");
 }
 
+const APPROVED_KPI_META = [
+  { key: "todaysRevenue", label: "Today's Revenue", icon: "wallet", tone: "blue", note: "Selected date", modal: "revenue", currency: true },
+  { key: "todaysPatients", label: "Today's Patients", icon: "users", tone: "purple", note: "Selected date", modal: "patients" },
+  { key: "todaysOutstanding", label: "Outstanding Payments", icon: "alertTriangle", tone: "orange", note: "Outstanding balance", modal: "outstanding", currency: true },
+  { key: "todaysExpenses", label: "Today's Expenses", icon: "receipt", tone: "cyan", note: "Selected date", modal: "todaysExpenses", currency: true },
+  { key: "monthlyProfit", label: "Monthly Profit", icon: "barChart3", tone: "green", note: "Current month", modal: "monthlyProfit", currency: true },
+  { key: "todaysFullPayments", label: "Fully Paid Bills", icon: "clipboardPlus", tone: "blue", note: "Paid records", modal: "fullPayments" }
+];
+
+function ApprovedKpiCard({ meta, cards, onOpen }) {
+  const value = cards && cards[meta.key] !== undefined ? cards[meta.key] : 0;
+  const note = meta.key === "todaysOutstanding"
+    ? `${Number(cards && cards.todaysOutstandingPatients || 0)} patient${Number(cards && cards.todaysOutstandingPatients || 0) === 1 ? "" : "s"}`
+    : meta.note;
+  return h(motion.button, {
+    type: "button",
+    className: `sil-ui-kpi-card tone-${meta.tone}`,
+    onClick: () => onOpen(meta.modal),
+    variants: assemblyItemMotion.variants,
+    ...cardMotion
+  },
+    h("span", { className: "sil-ui-live-dot", title: "Reflects current data", "aria-hidden": "true" }),
+    h("span", { className: "sil-ui-kpi-head" },
+      h("span", { className: "sil-ui-kpi-icon" }, h(DashboardIcon, { name: meta.icon })),
+      meta.label
+    ),
+    h("strong", { className: "sil-ui-kpi-value", title: meta.currency ? formatCurrency(value) : String(value || 0) }, meta.currency ? formatCurrency(value) : String(value || 0)),
+    h("span", { className: "sil-ui-kpi-note" }, note)
+  );
+}
+
+function ApprovedPaymentCard({ method, label, amount, count, percent, tone, icon, onClick }) {
+  return h(motion.button, { type: "button", className: `sil-ui-payment-card tone-${tone}`, onClick, ...cardMotion },
+    h("span", { className: "sil-ui-payment-icon" }, h(DashboardIcon, { name: icon })),
+    h("span", { className: "sil-ui-payment-copy" },
+      h("span", { className: "sil-ui-payment-label" }, label),
+      h("strong", { className: "sil-ui-payment-value", title: formatCurrency(amount) }, formatCurrency(amount))
+    ),
+    h("span", { className: "sil-ui-payment-meta-col" },
+      h("span", { className: "sil-ui-payment-meta" }, `${count} txn${count === 1 ? "" : "s"}`),
+      h("span", { className: "sil-ui-percent" }, `${percent.toFixed(2)}%`)
+    )
+  );
+}
+
+function ApprovedPaymentSummary({ summaryDate, summary, orders, onOpenMethod }) {
+  const total = Number(summary && summary.total || 0);
+  const paymentCards = [
+    { method: "cash", label: "Cash Payments", icon: "wallet", tone: "green" },
+    { method: "pos", label: "POS Payments", icon: "creditCard", tone: "purple" },
+    { method: "transfer", label: "Transfer Payments", icon: "buildingBank", tone: "cyan" }
+  ].map((item) => {
+    const amount = Number(summary && summary[item.method] || 0);
+    return {
+      ...item,
+      amount,
+      count: getPatientsByPaymentMethod(orders, summaryDate, item.method).length,
+      percent: total > 0 ? (amount / total) * 100 : 0
+    };
+  });
+  const totalTransactions = paymentCards.reduce((sum, card) => sum + card.count, 0);
+  const leadCard = paymentCards.reduce((lead, card) => (!lead || card.amount > lead.amount) ? card : lead, null);
+  return h("section", { className: "sil-ui-panel sil-ui-payment-panel" },
+    h("span", { className: "sil-ui-sr-only" }, `Daily Payment Summary: ${summaryDate.toLocaleDateString("en-CA")}`),
+    h("div", { className: "sil-ui-panel-header" },
+      h("div", null,
+        h("h2", null, "Daily Payment Summary"),
+        h("p", null, summaryDate.toLocaleDateString("en-US", { weekday: "long", month: "short", day: "numeric", year: "numeric" }))
+      ),
+      h("span", { className: "sil-ui-panel-link" }, "Select a method")
+    ),
+    h("div", { className: "sil-ui-payment-summary-body" },
+      h(PaymentMethodChart, {
+        summary,
+        counts: { cash: paymentCards[0].count, pos: paymentCards[1].count, transfer: paymentCards[2].count }
+      }),
+      h("div", { className: "sil-ui-payment-grid" }, paymentCards.map((card) => h(ApprovedPaymentCard, {
+        key: card.method,
+        ...card,
+        onClick: () => onOpenMethod(card.method)
+      })))
+    ),
+    h("div", { className: "sil-ui-payment-summary-footer" },
+      h("div", { className: "sil-ui-payment-footer-stat" }, h("span", null, "Total collected"), h("strong", null, formatCurrency(total))),
+      h("div", { className: "sil-ui-payment-footer-stat" }, h("span", null, "Transactions"), h("strong", null, String(totalTransactions))),
+      leadCard && leadCard.amount > 0 ? h("div", { className: "sil-ui-payment-footer-stat" }, h("span", null, "Leading method"), h("strong", null, leadCard.label)) : null
+    )
+  );
+}
+
+function ApprovedTestSummary({ rows, onViewAll, onSelectCategory }) {
+  return h("section", { className: "sil-ui-panel" },
+    h("div", { className: "sil-ui-panel-header" },
+      h("div", null, h("h2", null, "Daily Test Summary by Category"), h("p", null, "Selected day")),
+      h("button", { type: "button", className: "sil-ui-panel-link", onClick: onViewAll }, "View all")
+    ),
+    rows.length === 0
+      ? h("div", { className: "sil-ui-empty" }, "No tests recorded for this day.")
+      : h(React.Fragment, null,
+      h(TestCategoryChart, { rows }),
+      h("div", { className: "sil-ui-table-wrap" }, h("table", { className: "sil-ui-table" },
+        h("thead", null, h("tr", null,
+          h("th", null, "Test category"),
+          h("th", { className: "amount" }, "Tests done"),
+          h("th", { className: "amount" }, "Total amount")
+        )),
+        h("tbody", null, rows.slice(0, 7).map((row) => h("tr", { key: row.category, className: "sil-ui-row-clickable", onClick: () => onSelectCategory(row.category), title: `View ${row.category} test records` },
+          h("td", null, h("strong", null, row.category)),
+          h("td", { className: "amount" }, row.testCount),
+          h("td", { className: "amount" }, formatCurrency(row.totalAmount))
+        )))
+      ))
+    )
+  );
+}
+
+function paymentStatus(order) {
+  const raw = String(order && (order.paymentStatus || order.status) || "").toLowerCase();
+  if (raw === "full" || raw === "paid") return { label: "Paid", tone: "paid" };
+  if (raw === "installment" || raw === "partial") return { label: "Partially paid", tone: "partial" };
+  return { label: "Unpaid", tone: "pending" };
+}
+
+function ApprovedRecentTransactions({ orders, onViewAll }) {
+  const rows = (Array.isArray(orders) ? orders : []).slice(-5).reverse();
+  return h("section", { className: "sil-ui-panel" },
+    h("div", { className: "sil-ui-panel-header" },
+      h("div", null, h("h2", null, "Recent Transactions"), h("p", null, "Selected day")),
+      h("button", { type: "button", className: "sil-ui-panel-link", onClick: onViewAll }, "View all")
+    ),
+    rows.length === 0
+      ? h("div", { className: "sil-ui-empty" }, "No transactions recorded for this day.")
+      : h("div", { className: "sil-ui-table-wrap" }, h("table", { className: "sil-ui-table" },
+        h("thead", null, h("tr", null,
+          h("th", null, "Patient"), h("th", null, "PID"), h("th", null, "Tests"), h("th", { className: "amount" }, "Amount"), h("th", null, "Payment"), h("th", null, "Time")
+        )),
+        h("tbody", null, rows.map((order) => {
+          const status = paymentStatus(order);
+          return h("tr", { key: order.id || `${order.pid}-${order.date}-${order.time}` },
+            h("td", null, h("strong", null, order.patientName || "Unknown patient")),
+            h("td", null, order.patientId || order.pid || "—"),
+            h("td", null, Array.isArray(order.services) ? order.services.length : 0),
+            h("td", { className: "amount" }, formatCurrency(order.total || 0)),
+            h("td", null, h("span", { className: `sil-ui-status ${status.tone}` }, status.label)),
+            h("td", null, order.time || "—")
+          );
+        }))
+      ))
+  );
+}
+
+function formatAuditTime(timestamp) {
+  const parsed = new Date(timestamp);
+  if (Number.isNaN(parsed.getTime())) return "—";
+  return parsed.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" });
+}
+
+// Renders `details` as human-readable content: JSON-shaped strings become a
+// clean key:value list (with password/secret/token values redacted),
+// anything else is shown as plain text. Never invents fields beyond what
+// buildAuditViewModel/mapAuditRow already expose.
+function AuditDetailsContent({ details }) {
+  const raw = String(details || "").trim();
+  if (!raw) return h("p", { className: "sil-ui-empty sil-ui-empty-compact" }, "No additional details recorded.");
+  const looksLikeJson = (raw.startsWith("{") && raw.endsWith("}")) || (raw.startsWith("[") && raw.endsWith("]"));
+  if (looksLikeJson) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object") {
+        const entries = Array.isArray(parsed) ? parsed.map((value, index) => [String(index), value]) : Object.entries(parsed);
+        if (entries.length) {
+          return h("dl", { className: "sil-ui-audit-details-json" }, entries.map(([key, value]) => h(React.Fragment, { key },
+            h("dt", null, key),
+            h("dd", null, /password|secret|token/i.test(key) ? "••••••" : (typeof value === "object" ? JSON.stringify(value) : String(value)))
+          )));
+        }
+      }
+    } catch (_) {
+      // Not actually valid JSON - fall through and render as plain text.
+    }
+  }
+  return h("p", null, raw);
+}
+
+function AuditDetailModal({ log, onClose }) {
+  if (!log) return null;
+  const view = buildAuditViewModel(log);
+  return renderPortal(h("div", { className: "modal-overlay sil-ui-modal-overlay", onClick: onClose },
+    h("div", {
+      className: "modal-content dashboard-stat-modal sil-ui-detail-modal",
+      onClick: (event) => event.stopPropagation(),
+      role: "dialog",
+      "aria-modal": "true",
+      "aria-label": "Audit details"
+    },
+      h("div", { className: "dashboard-modal-header" },
+        h("div", null, h("h3", null, "Audit Details"), h("p", { className: "module-muted" }, view.timestampDisplay)),
+        h("button", { type: "button", className: "sil-ui-modal-close", onClick: onClose, "aria-label": "Close" }, "×")
+      ),
+      h("span", { className: "sil-ui-audit-action-badge" }, view.actionLabel),
+      h("div", { className: "sil-ui-audit-detail-grid" },
+        h("div", null, h("span", null, "Performed by"), h("strong", null, view.user)),
+        h("div", null, h("span", null, "Role"), h("strong", null, view.role)),
+        h("div", null, h("span", null, "Date"), h("strong", null, view.date || "—")),
+        h("div", null, h("span", null, "Time"), h("strong", null, formatAuditTime(view.timestamp)))
+      ),
+      h("div", { className: "sil-ui-audit-detail-notes" },
+        h("span", null, "Details"),
+        h(AuditDetailsContent, { details: view.details })
+      )
+    )
+  ));
+}
+
+function ApprovedAlerts({ cards, testRows, auditRows, onViewAllAudit, onSelectAudit }) {
+  const outstandingPatients = Number(cards && cards.todaysOutstandingPatients || 0);
+  const alerts = [];
+  if (outstandingPatients > 0) {
+    alerts.push({ icon: "alertTriangle", tone: "", title: `${outstandingPatients} patient${outstandingPatients === 1 ? "" : "s"} with outstanding payment${outstandingPatients === 1 ? "" : "s"}`, note: `Balance: ${formatCurrency(cards.todaysOutstanding || 0)}` });
+  }
+  if (Array.isArray(testRows) && testRows.length > 0) {
+    alerts.push({ icon: "clipboardPlus", tone: "blue", title: `${testRows.length} active test categor${testRows.length === 1 ? "y" : "ies"}`, note: "Current selected-day summary" });
+  }
+  if (!alerts.length) {
+    alerts.push({ icon: "sparkle", tone: "green", title: "No follow-up alerts for this day", note: "Selected-day data is up to date" });
+  }
+  const auditPreviewRows = (Array.isArray(auditRows) ? auditRows : []).slice(0, 5);
+  return h("section", { className: "sil-ui-panel" },
+    h("div", { className: "sil-ui-panel-header" }, h("div", null, h("h2", null, "Alerts & Notifications"), h("p", null, "Current operational state"))),
+    h("div", { className: "sil-ui-alert-list" }, alerts.map((alert, index) => h("div", { className: "sil-ui-alert", key: `${alert.title}-${index}` },
+      h("span", { className: `sil-ui-alert-icon ${alert.tone}` }, h(DashboardIcon, { name: alert.icon })),
+      h("div", { className: "sil-ui-alert-copy" }, h("strong", null, alert.title), h("span", null, alert.note))
+    ))),
+    h("div", { className: "sil-ui-audit-preview" },
+      h("div", { className: "sil-ui-audit-preview-header" },
+        h("h3", null, "Audit activity"),
+        h("button", { type: "button", className: "sil-ui-panel-link", onClick: onViewAllAudit }, "View all")
+      ),
+      auditPreviewRows.length === 0
+        ? h("div", { className: "sil-ui-empty sil-ui-empty-compact" }, "No audit activity for this day.")
+        : h("div", { className: "sil-ui-audit-rows" }, auditPreviewRows.map((row) => h("button", { type: "button", className: "sil-ui-audit-row", key: row.id, onClick: () => onSelectAudit(row) },
+          h("span", { className: "sil-ui-audit-row-actor" }, row.user || "System"),
+          h("span", { className: "sil-ui-audit-row-action" }, row.action || "—"),
+          h("span", { className: "sil-ui-audit-row-time" }, formatAuditTime(row.timestamp))
+        )))
+    )
+  );
+}
+
+function ApprovedExpenseOverview({ cards, expenses, onOpenExpenses }) {
+  const rows = Array.isArray(expenses) ? expenses : [];
+  const categories = getExpenseCategoryBreakdown(rows);
+  const recent = rows.slice(0, 5);
+  return h("section", { className: "sil-ui-panel" },
+    h("div", { className: "sil-ui-panel-header" },
+      h("div", null, h("h2", null, "Expense Overview"), h("p", null, "Selected day")),
+      h("button", { type: "button", className: "sil-ui-panel-link", onClick: onOpenExpenses }, "View all")
+    ),
+    h("div", { className: "sil-ui-expense-stat-row" },
+      h("div", { className: "sil-ui-expense-stat" }, h("span", null, "Selected date"), h("strong", null, formatCurrency(cards.todaysExpenses))),
+      h("div", { className: "sil-ui-expense-stat" }, h("span", null, "Month to date"), h("strong", null, formatCurrency(cards.monthlyExpenses))),
+      h("div", { className: "sil-ui-expense-stat" }, h("span", null, "Count"), h("strong", null, String(cards.todaysExpenseCount || 0))),
+      h("div", { className: "sil-ui-expense-stat" }, h("span", null, "Largest"), h("strong", null, formatCurrency(cards.todaysLargestExpense)))
+    ),
+    categories.length > 0 ? h("div", { className: "sil-ui-expense-chips" }, categories.map((category) => h("span", { key: category.category, className: "sil-ui-expense-chip" }, `${category.category} · ${formatCurrency(category.amount)}`))) : null,
+    rows.length === 0
+      ? h("div", { className: "sil-ui-empty" }, "No expenses recorded for this date.")
+      : h("div", { className: "sil-ui-table-wrap" }, h("table", { className: "sil-ui-table" },
+        h("thead", null, h("tr", null, h("th", null, "Purpose"), h("th", null, "Category"), h("th", { className: "amount" }, "Amount"))),
+        h("tbody", null, recent.map((expense) => h("tr", { key: expense.id },
+          h("td", null, h("strong", null, expense.purpose)),
+          h("td", null, expense.category),
+          h("td", { className: "amount" }, formatCurrency(expense.amount))
+        )))
+      ))
+  );
+}
+
+function ApprovedDashboardSkeleton() {
+  return h("section", { className: "sil-ui-dashboard" },
+    h("div", { className: "sil-ui-dashboard-topline" }, h("div", { className: "sil-ui-dashboard-intro" }, h("h1", null, "Loading dashboard"), h("p", null, "Preparing the selected-day summary…"))),
+    h("div", { className: "sil-ui-kpi-grid" }, Array.from({ length: 6 }).map((_, index) => h("div", { key: index, className: "sil-ui-kpi-card skeleton-card" })))
+  );
+}
+
+function ApprovedDashboard({ user, viewModel, data, summaryDate, summaryDateKey, refreshing, onRefresh, onDateChange, onOpenPayment, onOpenStat, onViewAllTests, onSelectCategory, onViewAllTransactions, onViewAllAudit, onSelectAudit, assemblyReplayToken, prefersReducedMotion }) {
+  const isHistorical = toDateString(summaryDate) !== toDateString(new Date());
+
+  // Imperative animation controls, not a React `key` remount: the whole
+  // Dashboard subtree used to be torn down and recreated to replay this
+  // reveal, which also silently discarded DOM-only state (e.g. focus on the
+  // just-clicked Refresh button) and did real extra teardown/recreation
+  // work on every refresh. `controls` replays the identical staggered
+  // variants in place - same nodes, no remount, no focus loss - while the
+  // data reload (driven separately by refreshCount in the parent) is
+  // completely unaffected either way.
+  const controls = useAnimation();
+  const isFirstEffectRef = React.useRef(true);
+  const previousTokenRef = React.useRef(assemblyReplayToken);
+
+  React.useLayoutEffect(() => {
+    if (assemblyReplayToken > 0 && !prefersReducedMotion) {
+      controls.set("hidden");
+      controls.start("visible");
+    } else {
+      controls.set("visible");
+    }
+    // Intentionally mount-only: this sets the *initial* pose before first
+    // paint (no flash), separate from the replay effect below.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  React.useEffect(() => {
+    if (isFirstEffectRef.current) {
+      isFirstEffectRef.current = false;
+      previousTokenRef.current = assemblyReplayToken;
+      return;
+    }
+    if (assemblyReplayToken === previousTokenRef.current) return;
+    previousTokenRef.current = assemblyReplayToken;
+    if (prefersReducedMotion) {
+      controls.set("visible");
+      return;
+    }
+    controls.set("hidden");
+    controls.start("visible");
+  }, [assemblyReplayToken, prefersReducedMotion, controls]);
+
+  return h(motion.section, { className: "react-dashboard sil-ui-dashboard", variants: assemblyContainerMotion.variants, initial: "hidden", animate: controls },
+    h("span", { className: "sil-ui-sr-only" }, `Welcome, ${user.fullName || "User"}! Quick Stats`),
+    h(motion.div, { className: "sil-ui-dashboard-topline", variants: assemblyItemMotion.variants },
+      h("div", { className: "sil-ui-dashboard-intro" },
+        h("h1", null, `Welcome back, ${user.fullName || "User"}`),
+        h("p", null, "Here's what is happening on the selected working date."),
+        h("div", { className: "sil-ui-working-date" },
+          h("span", { className: "sil-ui-working-date-label" }, "Working date"),
+          h("strong", null, summaryDate.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", year: "numeric" })),
+          isHistorical ? h("span", { className: "sil-ui-historical-chip" }, "Historical view") : null
+        )
+      ),
+      h("div", { className: "sil-ui-dashboard-actions" },
+        h("button", { type: "button", className: "sil-ui-button", onClick: onRefresh, disabled: refreshing }, refreshing ? "Updating…" : "Refresh"),
+        h("input", {
+          type: "date",
+          className: "sil-ui-date-picker",
+          value: summaryDateKey,
+          onChange: (event) => {
+            if (event.target.value) onDateChange(new Date(`${event.target.value}T00:00:00`));
+          },
+          "aria-label": "Filter dashboard date"
+        })
+      )
+    ),
+    h(motion.div, { className: "sil-ui-kpi-grid", variants: assemblyContainerMotion.variants },
+      APPROVED_KPI_META.map((meta) => h(ApprovedKpiCard, { key: meta.key, meta, cards: viewModel.cards, onOpen: onOpenStat }))),
+    h(motion.div, { className: "sil-ui-dashboard-chart-grid", variants: assemblyItemMotion.variants },
+      h("section", { className: "sil-ui-panel" },
+        h("div", { className: "sil-ui-panel-header" },
+          h("div", null, h("h2", null, "Revenue / Activity Trend"), h("p", null, "Selected day, by hour"))
+        ),
+        h(RevenueTrendChart, { buckets: getHourlyRevenueBuckets(data.orders, summaryDate) })
+      ),
+      h("section", { className: "sil-ui-panel" },
+        h("div", { className: "sil-ui-panel-header" },
+          h("div", null, h("h2", null, "Expense vs Revenue"), h("p", null, "Selected day"))
+        ),
+        h(ExpenseProfitChart, { cards: viewModel.cards })
+      )
+    ),
+    h(motion.div, { className: "sil-ui-dashboard-main-grid", variants: assemblyItemMotion.variants },
+      h(ApprovedPaymentSummary, { summaryDate, summary: viewModel.dailyPaymentSummary, orders: data.orders, onOpenMethod: onOpenPayment }),
+      h(ApprovedTestSummary, { rows: viewModel.dailyTestSummary, onViewAll: onViewAllTests, onSelectCategory })
+    ),
+    h(motion.div, { className: "sil-ui-dashboard-lower-grid", variants: assemblyItemMotion.variants },
+      h(ApprovedRecentTransactions, { orders: viewModel.todaysOrders, onViewAll: onViewAllTransactions }),
+      h(ApprovedAlerts, { cards: viewModel.cards, testRows: viewModel.dailyTestSummary, auditRows: data.auditPreview, onViewAllAudit, onSelectAudit })
+    ),
+    h(motion.div, { variants: assemblyItemMotion.variants },
+      h(ApprovedExpenseOverview, { cards: viewModel.cards, expenses: data.expenses, onOpenExpenses: () => onOpenStat("todaysExpenses") })
+    )
+  );
+}
+
 function ReactDashboardModule({ currentUser, electronAPI, initialData, appDate, onAppDateChange, onNavigate }) {
   const [data, setData] = React.useState(initialData || null);
   const [loading, setLoading] = React.useState(!initialData);
@@ -523,7 +976,31 @@ function ReactDashboardModule({ currentUser, electronAPI, initialData, appDate, 
   const [summaryDate, setSummaryDate] = React.useState(() => (appDate instanceof Date && !Number.isNaN(appDate.getTime())) ? appDate : new Date());
   const [paymentMethodModal, setPaymentMethodModal] = React.useState(null);
   const [quickStatModal, setQuickStatModal] = React.useState(null);
+  const [testCategoryListOpen, setTestCategoryListOpen] = React.useState(false);
+  const [testCategoryDetail, setTestCategoryDetail] = React.useState(null);
+  const [transactionsListOpen, setTransactionsListOpen] = React.useState(false);
+  const [auditListOpen, setAuditListOpen] = React.useState(false);
+  const [auditPage, setAuditPage] = React.useState(0);
+  const [auditPageResult, setAuditPageResult] = React.useState(null);
+  const [auditPageLoading, setAuditPageLoading] = React.useState(false);
+  const auditPageRequestRef = React.useRef(0);
+  const [selectedAuditEntry, setSelectedAuditEntry] = React.useState(null);
+  const [adminAccessPromptOpen, setAdminAccessPromptOpen] = React.useState(false);
   const [refreshCount, setRefreshCount] = React.useState(0);
+  const prefersReducedMotion = useReducedMotion();
+  const shouldPlayAssemblyRef = React.useRef(null);
+  if (shouldPlayAssemblyRef.current === null) shouldPlayAssemblyRef.current = !hasPlayedDashboardAssembly();
+  // assemblyReplayToken > 0 means "play the assembly reveal": starts at 1 if
+  // this is the first post-login mount (unplayed session flag), else 0. The
+  // manual Refresh button (only that button - never the background
+  // silhouette-data-updated auto-refresh) increments it again; ApprovedDashboard
+  // watches this value (as a plain prop, not a React `key`) and replays the
+  // reveal in place via framer-motion controls - no remount, so the data
+  // reload path below is completely independent of this signal.
+  const [assemblyReplayToken, setAssemblyReplayToken] = React.useState(() => (shouldPlayAssemblyRef.current ? 1 : 0));
+  React.useEffect(() => {
+    markDashboardAssemblyPlayed();
+  }, []);
   const hasLoadedRef = React.useRef(Boolean(initialData));
   const loadRequestRef = React.useRef(0);
   const summaryDateKey = React.useMemo(() => {
@@ -578,24 +1055,52 @@ function ReactDashboardModule({ currentUser, electronAPI, initialData, appDate, 
   }, [data]);
 
   React.useEffect(() => {
-    function handleDateFilter(event) {
-      const nextDate = event && event.detail ? event.detail.date : null;
-      if (nextDate) setSummaryDate(new Date(`${nextDate}T00:00:00`));
+    function handleExternalDataChange() {
+      setRefreshCount((count) => count + 1);
     }
-    window.addEventListener("silhouette-date-filter", handleDateFilter);
-    return () => window.removeEventListener("silhouette-date-filter", handleDateFilter);
+    window.addEventListener("silhouette-data-updated", handleExternalDataChange);
+    window.addEventListener("silhouette-clinical-data-updated", handleExternalDataChange);
+    return () => {
+      window.removeEventListener("silhouette-data-updated", handleExternalDataChange);
+      window.removeEventListener("silhouette-clinical-data-updated", handleExternalDataChange);
+    };
   }, []);
 
+  // On-demand, selected-day-scoped, paginated audit fetch for the "View
+  // all" modal - only runs while that modal is open, and refetches if the
+  // requested page or the selected date changes while it's open. The
+  // initial Dashboard load only ever carries 5 preview rows (data.auditPreview);
+  // this is the only place the full selected-day audit list is requested.
   React.useEffect(() => {
-    if (!paymentMethodModal && !quickStatModal) return undefined;
+    if (!auditListOpen) return undefined;
+    const requestId = ++auditPageRequestRef.current;
+    setAuditPageLoading(true);
+    loadDashboardAuditPage(electronAPI, { date: summaryDateKey, page: auditPage, pageSize: 50 })
+      .then((result) => {
+        if (requestId !== auditPageRequestRef.current) return;
+        setAuditPageResult(result);
+      })
+      .catch((err) => {
+        if (requestId !== auditPageRequestRef.current) return;
+        console.error("[DASHBOARD] Unable to load audit page:", err);
+        setAuditPageResult({ auditLog: [], page: 0, pageSize: 50, total: 0, totalPages: 1 });
+      })
+      .finally(() => {
+        if (requestId === auditPageRequestRef.current) setAuditPageLoading(false);
+      });
+    return undefined;
+  }, [auditListOpen, auditPage, summaryDateKey, electronAPI]);
+
+  React.useEffect(() => {
+    if (!paymentMethodModal && !quickStatModal && !testCategoryListOpen && !testCategoryDetail && !transactionsListOpen && !auditListOpen && !selectedAuditEntry && !adminAccessPromptOpen) return undefined;
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     return () => {
       document.body.style.overflow = previousOverflow;
     };
-  }, [paymentMethodModal, quickStatModal]);
+  }, [paymentMethodModal, quickStatModal, testCategoryListOpen, testCategoryDetail, transactionsListOpen, auditListOpen, selectedAuditEntry, adminAccessPromptOpen]);
 
-  if (loading && !data) return h(DashboardSkeleton);
+  if (loading && !data) return h(ApprovedDashboardSkeleton);
   if (error && !data) return h("section", { className: "react-placeholder-view" }, h("h2", null, "Dashboard"), h("p", null, error));
 
   const user = currentUser || { fullName: "React Shell User", role: "Staff" };
@@ -608,34 +1113,41 @@ function ReactDashboardModule({ currentUser, electronAPI, initialData, appDate, 
 
   const paymentPatients = paymentMethodModal ? getPatientsByPaymentMethod(data.orders, summaryDate, paymentMethodModal) : [];
   const financialStatTypes = ["todaysExpenses", "todaysProfit", "monthlyExpenses", "monthlyProfit"];
-  const quickPatients = quickStatModal && !financialStatTypes.includes(quickStatModal) ? getQuickStatPatients(data.orders, quickStatModal, selectedDate) : [];
+  const isFinancialStat = Boolean(quickStatModal && financialStatTypes.includes(quickStatModal));
+  const quickPatients = quickStatModal && !isFinancialStat ? getQuickStatPatients(data.orders, quickStatModal, selectedDate) : [];
+  const dateLabel = selectedDate.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", year: "numeric" });
+  const categoryDetailRows = testCategoryDetail ? getTestRecordsByCategory(data.orders, data.inventory, selectedDate, testCategoryDetail) : [];
 
-  return h("section", { className: "react-dashboard dashboard-reveal dashboard-premium-canvas" },
-    h("span", { className: "dashboard-welcome-sr" }, `Welcome, ${user.fullName}!`),
+  return h(React.Fragment, null,
     error ? h("div", { className: "module-error" }, error) : null,
-    h("button", { type: "button", className: "dashboard-refresh-button", onClick: () => setRefreshCount((count) => count + 1), disabled: refreshing }, refreshing ? "Updating..." : "Refresh"),
-    h(NavigationCards, {
-      actions: viewModel.navigationActions,
-      onNavigate: (route, action) => {
-        if (onNavigate) onNavigate(route, action);
-      }
-    }),
-    h(DailyPaymentSummary, {
+    h(ApprovedDashboard, {
+      user,
+      viewModel,
+      data,
       summaryDate,
-      summary: viewModel.dailyPaymentSummary,
-      orders: data.orders,
-      onDateChange: (direction) => {
-        const next = changeDailySummaryDate(summaryDate, direction);
+      summaryDateKey,
+      refreshing,
+      onRefresh: () => {
+        setRefreshCount((count) => count + 1);
+        setAssemblyReplayToken((token) => token + 1);
+      },
+      onDateChange: (next) => {
         setSummaryDate(next);
         if (typeof onAppDateChange === "function") onAppDateChange(next);
       },
-      onOpenMethod: setPaymentMethodModal
+      onOpenPayment: setPaymentMethodModal,
+      onOpenStat: setQuickStatModal,
+      onViewAllTests: () => setTestCategoryListOpen(true),
+      onSelectCategory: (category) => setTestCategoryDetail(category),
+      onViewAllTransactions: () => setTransactionsListOpen(true),
+      onViewAllAudit: () => {
+        setAuditPage(0);
+        setAuditListOpen(true);
+      },
+      onSelectAudit: (row) => setSelectedAuditEntry(row),
+      assemblyReplayToken,
+      prefersReducedMotion
     }),
-    h(QuickStatsSection, {
-      cards: viewModel.cards,
-      onOpenStat: setQuickStatModal
-    }),
-    h(DailyTestSummary, { rows: viewModel.dailyTestSummary }),
     h(PaymentMethodModal, {
       method: paymentMethodModal,
       date: summaryDate,
@@ -643,16 +1155,111 @@ function ReactDashboardModule({ currentUser, electronAPI, initialData, appDate, 
       onClose: () => setPaymentMethodModal(null)
     }),
     h(QuickStatModal, {
-      statType: quickStatModal,
+      statType: isFinancialStat ? null : quickStatModal,
       patients: quickPatients,
       onClose: () => setQuickStatModal(null)
-    })
+    }),
+    h(ExpenseProfitModal, {
+      statType: isFinancialStat ? quickStatModal : null,
+      cards: viewModel.cards,
+      expenses: data.expenses,
+      date: selectedDate,
+      onClose: () => setQuickStatModal(null)
+    }),
+    h(DashboardDetailModal, {
+      title: testCategoryListOpen ? "Test Categories" : null,
+      subtitle: dateLabel,
+      columns: [
+        { key: "category", label: "Test category" },
+        { key: "testCount", label: "Tests done", align: "right" },
+        { key: "totalAmount", label: "Total amount", align: "right", format: (row) => formatCurrency(row.totalAmount) }
+      ],
+      rows: viewModel.dailyTestSummary,
+      emptyMessage: `No tests recorded for ${dateLabel}.`,
+      onClose: () => setTestCategoryListOpen(false),
+      onRowClick: (row) => {
+        setTestCategoryListOpen(false);
+        setTestCategoryDetail(row.category);
+      }
+    }),
+    h(DashboardDetailModal, {
+      title: testCategoryDetail ? `${testCategoryDetail} Tests` : null,
+      subtitle: dateLabel,
+      columns: [
+        { key: "patientName", label: "Patient" },
+        { key: "pid", label: "PID" },
+        { key: "testName", label: "Test" },
+        { key: "price", label: "Amount", align: "right", format: (row) => formatCurrency(row.price) },
+        { key: "time", label: "Time" }
+      ],
+      rows: categoryDetailRows,
+      emptyMessage: `No ${testCategoryDetail || ""} test records for ${dateLabel}.`,
+      onClose: () => setTestCategoryDetail(null),
+      footer: onNavigate ? h("button", { type: "button", className: "sil-ui-panel-link", onClick: () => onNavigate("/analysis") }, "Open Analytics module →") : null
+    }),
+    h(DashboardDetailModal, {
+      title: transactionsListOpen ? "Recent Transactions" : null,
+      subtitle: dateLabel,
+      columns: [
+        { key: "patientName", label: "Patient", format: (row) => row.patientName || "Unknown patient" },
+        { key: "pid", label: "PID", format: (row) => row.patientId || row.pid || "—" },
+        { key: "tests", label: "Tests", format: (row) => Array.isArray(row.services) ? row.services.length : 0 },
+        { key: "total", label: "Amount", align: "right", format: (row) => formatCurrency(row.total || 0) },
+        { key: "status", label: "Payment", format: (row) => paymentStatus(row).label },
+        { key: "time", label: "Time", format: (row) => row.time || "—" }
+      ],
+      rows: viewModel.todaysOrders,
+      emptyMessage: `No transactions recorded for ${dateLabel}.`,
+      onClose: () => setTransactionsListOpen(false),
+      footer: onNavigate ? h("button", { type: "button", className: "sil-ui-panel-link", onClick: () => onNavigate("/records") }, "Open Records module →") : null
+    }),
+    h(DashboardDetailModal, {
+      title: auditListOpen ? "Audit Activity" : null,
+      subtitle: dateLabel,
+      columns: [
+        { key: "time", label: "Time", format: (row) => formatAuditTime(row.timestamp) },
+        { key: "user", label: "User", format: (row) => row.user || "System" },
+        { key: "action", label: "Action", format: (row) => row.action || "—" },
+        { key: "details", label: "Details", format: (row) => row.details || "—" }
+      ],
+      rows: (auditPageResult && auditPageResult.auditLog) || [],
+      startIndex: ((auditPageResult && auditPageResult.page) || 0) * ((auditPageResult && auditPageResult.pageSize) || 50),
+      pagination: {
+        page: (auditPageResult && auditPageResult.page) || 0,
+        totalPages: (auditPageResult && auditPageResult.totalPages) || 1,
+        total: (auditPageResult && auditPageResult.total) || 0,
+        loading: auditPageLoading,
+        onPageChange: (nextPage) => setAuditPage(nextPage)
+      },
+      emptyMessage: `No audit activity for ${dateLabel}.`,
+      onClose: () => setAuditListOpen(false),
+      onRowClick: (row) => {
+        setAuditListOpen(false);
+        setSelectedAuditEntry(row);
+      },
+      footer: h("button", {
+        type: "button",
+        className: "sil-ui-panel-link",
+        onClick: () => {
+          if (user.role === "Admin") {
+            setAuditListOpen(false);
+            if (onNavigate) onNavigate("/audit");
+          } else {
+            setAdminAccessPromptOpen(true);
+          }
+        }
+      }, "Open Audit module →")
+    }),
+    h(AuditDetailModal, { log: selectedAuditEntry, onClose: () => setSelectedAuditEntry(null) }),
+    h(AdminAccessRequiredModal, { open: adminAccessPromptOpen, onClose: () => setAdminAccessPromptOpen(false) })
   );
 }
 
 module.exports = {
+  AdminAccessRequiredModal,
   DailyPaymentSummary,
   DailyTestSummary,
+  ExpenseProfitModal,
   NavigationCards,
   PaymentMethodModal,
   QuickStatsSection,

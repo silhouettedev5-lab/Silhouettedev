@@ -2,8 +2,9 @@
 
 const React = require("react");
 const ReactDOM = require("react-dom");
+const { Users, Award, Building2 } = require("lucide-react");
 const {
-  addRowNumbers,
+  PR_PAGE_SIZE,
   appendAuditLog,
   canManagePR,
   createPRContact,
@@ -11,13 +12,15 @@ const {
   filterPRContacts,
   formatCurrency,
   getHospitalGroups,
+  paginateRows,
   updatePRContact
 } = require("./prLogic");
 const { loadPRData } = require("./storageClient");
 const { AssemblyLoader } = require("../shared/CardComponents");
-const { ResponsiveTableContainer } = require("../shared/ResponsiveTableContainer");
+const { DataTablePagination } = require("../shared/DataTablePagination");
 
 const h = React.createElement;
+const DEFAULT_PR_FILTERS = { searchQuery: "", hospital: "all" };
 
 function renderPortal(node) {
   if (typeof document !== "undefined" && document.body) return ReactDOM.createPortal(node, document.body);
@@ -76,11 +79,50 @@ function PREditModal({ contact, onSave, onCancel }) {
     )
   ));
 }
-function StatCard({ label, value, subtext }) {
-  return h("div", { className: "module-stat-card" },
-    h("div", { className: "module-stat-label" }, label),
+function StatCard({ label, value, subtext, icon, tone = "blue" }) {
+  return h("div", { className: `module-stat-card sil-ui-pr-kpi tone-${tone}` },
+    h("div", { className: "sil-ui-pr-kpi-top" },
+      icon ? h("span", { className: "sil-ui-pr-kpi-icon" }, h(icon, { size: 15, "aria-hidden": "true" })) : null,
+      h("span", { className: "module-stat-label" }, label)
+    ),
     h("div", { className: "module-stat-value" }, value),
-    subtext ? h("div", { className: "module-stat-subtext" }, subtext) : null
+    h("div", { className: "module-stat-subtext" }, subtext || " ")
+  );
+}
+
+function HospitalsDropdown({ hospitals, open, onToggle, onClose }) {
+  const containerRef = React.useRef(null);
+
+  React.useEffect(() => {
+    if (!open) return undefined;
+    function handlePointerDown(event) {
+      if (containerRef.current && !containerRef.current.contains(event.target)) onClose();
+    }
+    function handleKeyDown(event) {
+      if (event.key === "Escape") onClose();
+    }
+    document.addEventListener("mousedown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [open, onClose]);
+
+  return h("div", { className: `sil-ui-pr-hospitals-anchor${open ? " is-open" : ""}`, ref: containerRef },
+    h("button", { type: "button", className: "react-secondary-button", "aria-expanded": open, onClick: onToggle }, "Hospitals"),
+    open ? h("div", { className: "sil-ui-pr-hospitals-popover", role: "dialog", "aria-label": "Hospitals and PR agents" },
+      h("div", { className: "sil-ui-pr-hospitals-popover-header" },
+        h("h4", null, "Hospitals & PR Agents"),
+        h("button", { type: "button", className: "sil-ui-modal-close", onClick: onClose, "aria-label": "Close" }, "×")
+      ),
+      hospitals.length === 0 ? h("div", { className: "module-empty" }, "No hospitals assigned yet.") :
+        h("div", { className: "sil-ui-pr-hospitals-list" }, hospitals.map((hospital) => h("div", { key: hospital.hospital, className: "sil-ui-pr-hospitals-row" },
+          h("strong", null, hospital.hospital),
+          h("span", null, hospital.prs.map((pr) => pr.name).join(", ")),
+          h("small", null, `${hospital.prs.length} agent${hospital.prs.length === 1 ? "" : "s"}`)
+        )))
+    ) : null
   );
 }
 
@@ -116,7 +158,8 @@ function ReactPRManagementModule({ currentUser, electronAPI, initialData, appDat
   const [loading, setLoading] = React.useState(!initialData);
   const [refreshing, setRefreshing] = React.useState(false);
   const [error, setError] = React.useState(null);
-  const [filters, setFilters] = React.useState({ searchQuery: "", hospital: "all" });
+  const [filters, setFilters] = React.useState(DEFAULT_PR_FILTERS);
+  const [page, setPage] = React.useState(1);
   const [showAdd, setShowAdd] = React.useState(false);
   const [editing, setEditing] = React.useState(null);
   const [showHospitals, setShowHospitals] = React.useState(false);
@@ -153,6 +196,8 @@ function ReactPRManagementModule({ currentUser, electronAPI, initialData, appDat
   }
 
   React.useEffect(() => { load(); }, [appDate]);
+
+  React.useEffect(() => { setPage(1); }, [filters.searchQuery, filters.hospital]);
 
   async function persist(result) {
     const operation = String(result.audit?.action || "").startsWith("CREATE") ? "create" : String(result.audit?.action || "").startsWith("DELETE") ? "delete" : "update";
@@ -200,8 +245,8 @@ function ReactPRManagementModule({ currentUser, electronAPI, initialData, appDat
 
   const stats = data.prStats || { totalAgents: data.prList.length, activeAgents: 0, inactiveAgents: data.prList.length, topTodayCount: 0, topTodayName: "N/A", topYearName: "N/A", topYearCount: 0, topHospitalTodayCount: 0, topHospitalTodayName: "N/A", topHospitalYearName: "N/A", topHospitalYearCount: 0 };
   const hospitals = getHospitalGroups(data.prList);
-  const filtered = addRowNumbers(filterPRContacts(data.prList, filters), "name");
-
+  const filtered = filterPRContacts(data.prList, filters);
+  const paged = paginateRows(filtered, page, PR_PAGE_SIZE);
 
   function openCsvPreview(name, type = "text/csv") {
     setExportPreview({
@@ -218,64 +263,68 @@ function ReactPRManagementModule({ currentUser, electronAPI, initialData, appDat
     });
   }
 
-  return h("section", { className: "react-module" },
+  return h("section", { className: "react-module pr-management-module" },
     h("div", { className: "module-title-row" },
-      h("h2", null, "PR Management"),
+      h("div", null,
+        h("h2", null, "PR Management"),
+        h("p", { className: "module-muted" }, "Manage PR agents, hospital assignments, and referral totals.")
+      ),
       h("div", { className: "module-actions export-action-bar" },
         h("label", { className: "export-date-field" }, "Calendar Filter", h("input", { type: "date", value: reportDate, onChange: (event) => setReportDate(event.target.value) })),
         h("button", { type: "button", className: "react-secondary-button", onClick: () => openCsvPreview(`pr_agents_${reportDate}.csv`) }, "Download"),
         h("button", { type: "button", className: "react-secondary-button", onClick: openPRPreview }, "Export"),
         h("button", { type: "button", className: "react-secondary-button", onClick: () => openCsvPreview(`pr_agents_excel_${reportDate}.csv`, "application/vnd.ms-excel") }, "Excel"),
-        h("button", { type: "button", className: "react-secondary-button", onClick: () => setShowHospitals((shown) => !shown) }, "Hospitals"),
-        h("button", { type: "button", className: "react-primary-button", onClick: () => setShowAdd((shown) => !shown) }, showAdd ? "Cancel" : "+ Add New PR"),
-        refreshing ? h("span", { className: "module-muted", role: "status" }, "Updating...") : null,
-        h("button", { type: "button", className: "react-secondary-button", onClick: load, disabled: refreshing }, "Refresh")
+        h("button", { type: "button", className: "react-secondary-button", onClick: load, disabled: refreshing }, "Refresh"),
+        // This remains mounted so refresh feedback cannot reflow the wrapping
+        // toolbar or push adjacent actions onto a new line.
+        h("span", { className: `sil-ui-pr-status-slot${refreshing ? " is-visible" : ""}`, role: "status", "aria-live": "polite" }, refreshing ? "Updating..." : ""),
+        h(HospitalsDropdown, { hospitals, open: showHospitals, onToggle: () => setShowHospitals((shown) => !shown), onClose: () => setShowHospitals(false) }),
+        h("button", { type: "button", className: "react-primary-button", onClick: () => setShowAdd((shown) => !shown) }, showAdd ? "Cancel" : "+ Add New PR")
       )
     ),
     error ? h("div", { className: "module-error" }, error) : null,
     h("div", { className: "module-stat-grid" },
-      h(StatCard, { label: "Total PR Agents", value: String(stats.totalAgents), subtext: `Active: ${stats.activeAgents} | Inactive: ${stats.inactiveAgents}` }),
-      h(StatCard, { label: "Top Agent of the Day", value: String(stats.topTodayCount), subtext: `${stats.topTodayName} | Year: ${stats.topYearName} (${stats.topYearCount})` }),
-      h(StatCard, { label: "Top Hospital of the Day", value: String(stats.topHospitalTodayCount), subtext: `${stats.topHospitalTodayName} | Year: ${stats.topHospitalYearName} (${stats.topHospitalYearCount})` })
+      h(StatCard, { label: "Total PR Agents", value: String(stats.totalAgents), subtext: `Active: ${stats.activeAgents} | Inactive: ${stats.inactiveAgents}`, icon: Users, tone: "blue" }),
+      h(StatCard, { label: "Top Agent of the Day", value: stats.topTodayName === "N/A" ? "No referrals yet" : stats.topTodayName, subtext: stats.topTodayName === "N/A" ? "No agent has a referral for the selected date" : `${stats.topTodayCount} referral${stats.topTodayCount === 1 ? "" : "s"} | Year: ${stats.topYearName} (${stats.topYearCount})`, icon: Award, tone: "purple" }),
+      h(StatCard, { label: "Top Hospital of the Day", value: stats.topHospitalTodayName === "N/A" ? "No referrals yet" : stats.topHospitalTodayName, subtext: stats.topHospitalTodayName === "N/A" ? "No hospital has a referral for the selected date" : `${stats.topHospitalTodayCount} referral${stats.topHospitalTodayCount === 1 ? "" : "s"} | Year: ${stats.topHospitalYearName} (${stats.topHospitalYearCount})`, icon: Building2, tone: "green" })
     ),
     showAdd ? h(PRForm, { title: "Add New Professional", onSave: create, onCancel: () => setShowAdd(false) }) : null,
-    h("section", { className: "module-panel" },
+    h("section", { className: "module-panel sil-ui-pr-toolbar" },
       h("div", { className: "module-filter-grid" },
-        h("label", null, "Search by PR Name or Phone", h("input", { value: filters.searchQuery, placeholder: "Type to search...", onChange: (event) => setFilters((prev) => ({ ...prev, searchQuery: event.target.value })) })),
+        h("label", { className: "sil-ui-pr-search-field" }, "Search by PR Name or Phone", h("input", { value: filters.searchQuery, placeholder: "Type to search...", onChange: (event) => setFilters((prev) => ({ ...prev, searchQuery: event.target.value })) })),
         h("label", null, "Hospital", h("select", { value: filters.hospital, onChange: (event) => setFilters((prev) => ({ ...prev, hospital: event.target.value })) },
           h("option", { value: "all" }, "All Hospitals"),
           hospitals.map((item) => h("option", { key: item.hospital, value: item.hospital }, item.hospital))
-        ))
-      ),
-      showHospitals ? h("div", { className: "module-subpanel" },
-        h("h3", null, "Hospitals & PR Agents"),
-        hospitals.length === 0 ? h("div", { className: "module-empty" }, "No hospitals assigned yet.") :
-          h(ResponsiveTableContainer, { label: "Hospitals and PR agents table" }, h("table", { className: "module-table hospital-table" },
-            h("thead", null, h("tr", null, h("th", null, "Hospital"), h("th", null, "PR Agents"), h("th", null, "Agent Count"))),
-            h("tbody", null, hospitals.map((hospital) => h("tr", { key: hospital.hospital },
-              h("td", null, h("strong", null, hospital.hospital)),
-              h("td", null, hospital.prs.map((pr) => pr.name).join(", ")),
-              h("td", null, String(hospital.prs.length))
-            )))
-          ))
-      ) : null,
-      filtered.length === 0 ? h("div", { className: "module-empty" }, "No PR contacts found.") :
-        h(ResponsiveTableContainer, { label: "PR contacts table" }, h("table", { className: "module-table" },
-          h("thead", null, h("tr", null, h("th", null, "PR Name"), h("th", null, "Contact Phone"), h("th", null, "Hospital"), h("th", null, "Total Referrals"), h("th", null, "Actions"))),
-          h("tbody", null, filtered.map((pr) => {
+        )),
+        h("label", null, " ", h("button", { type: "button", className: "react-secondary-button", onClick: () => setFilters(DEFAULT_PR_FILTERS) }, "Reset"))
+      )
+    ),
+    h("section", { className: "module-panel sil-ui-pr-table-card" },
+      paged.rows.length === 0 ? h("div", { className: "module-empty sil-ui-pr-empty" }, "No PR agents match your filters.") :
+        h("div", { className: "sil-ui-pr-table-scroll", role: "region", "aria-label": "PR contacts table", tabIndex: 0 }, h("table", { className: "module-table sil-ui-pr-table" },
+          h("thead", null, h("tr", null, h("th", null, "PR Name"), h("th", null, "Contact Phone"), h("th", null, "Hospital"), h("th", { className: "sil-ui-numeric-cell" }, "Total Referrals"), h("th", null, "Actions"))),
+          h("tbody", null, paged.rows.map((pr) => {
             const referralCount = Number((data.referralCounts || {})[pr.name] || 0);
             return h("tr", { key: pr.id },
-              h("td", null, h("strong", null, pr.displayLabel)),
-              h("td", null, pr.phone),
-              h("td", null, pr.hospital || "-"),
-              h("td", null, String(referralCount)),
+              h("td", null, h("strong", null, pr.name)),
+              h("td", { className: "sil-ui-pr-phone-cell" }, pr.phone),
+              h("td", { className: "sil-ui-pr-hospital-cell" }, pr.hospital || "-"),
+              h("td", { className: "sil-ui-numeric-cell" }, String(referralCount)),
               h("td", null, h("div", { className: "module-actions" },
                 h("button", { type: "button", className: "react-secondary-button", onClick: () => setEditing(pr) }, "Edit"),
                 h("button", { type: "button", className: "react-secondary-button danger", onClick: () => remove(pr.id) }, "Delete")
               ))
             );
           }))
-        ))
+        )),
+      h(DataTablePagination, {
+        page: paged.page,
+        pageSize: paged.pageSize,
+        total: paged.total,
+        totalPages: paged.totalPages,
+        onPageChange: setPage,
+        itemLabel: "PR agents"
+      })
     ),
     editing ? h(PREditModal, { contact: editing, onSave: update, onCancel: () => setEditing(null) }) : null,
     exportPreview ? h(ExportPreviewModal, {

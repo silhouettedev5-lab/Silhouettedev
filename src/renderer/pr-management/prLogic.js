@@ -143,6 +143,22 @@ function deletePRContact(prList, id, user) {
   };
 }
 
+const PR_PAGE_SIZE = 25;
+
+function paginateRows(rows, page = 1, pageSize = PR_PAGE_SIZE) {
+  const total = (rows || []).length;
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const safePage = Math.min(Math.max(1, Number(page) || 1), totalPages);
+  const start = (safePage - 1) * pageSize;
+  return {
+    rows: (rows || []).slice(start, start + pageSize),
+    page: safePage,
+    pageSize,
+    total,
+    totalPages
+  };
+}
+
 function getHospitalGroups(prList) {
   const map = {};
   (prList || []).forEach((pr) => {
@@ -221,6 +237,7 @@ function appendAuditLog(auditLog, audit, currentUser, now = new Date()) {
 }
 
 module.exports = {
+  PR_PAGE_SIZE,
   addRowNumbers,
   appendAuditLog,
   calculatePRStats,
@@ -231,6 +248,7 @@ module.exports = {
   findDuplicatePR,
   formatCurrency,
   getHospitalGroups,
+  paginateRows,
   searchPRContacts,
   updatePRContact,
   validatePRContact

@@ -412,6 +412,7 @@ module.exports = {
   generatePID,
   generatePatientUUID,
   getPartialSplitWarning,
+  getPaymentDescription,
   hasUnsavedBilling,
   prepareBillingSubmission,
   removeDraftByPid,

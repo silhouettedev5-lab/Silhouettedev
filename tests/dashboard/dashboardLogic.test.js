@@ -12,13 +12,16 @@ const {
   getDailyPaymentSummary,
   getDailyTestSummaryByCategory,
   getDashboardCardTotals,
+  getExpenseCategoryBreakdown,
+  getHourlyRevenueBuckets,
   getNavigationActions,
   getPatientsByPaymentMethod,
   getPaymentStats,
   getQuickStatPatients,
+  getTestRecordsByCategory,
   getTodaysOrders
 } = require("../../src/renderer/dashboard/dashboardLogic");
-const { loadDashboardData } = require("../../src/renderer/dashboard/storageClient");
+const { loadDashboardData, loadDashboardAuditPage } = require("../../src/renderer/dashboard/storageClient");
 const { ReactDashboardModule } = require("../../src/renderer/dashboard/ReactDashboardModule");
 
 const day = new Date("2026-05-25T12:00:00.000Z");
@@ -266,4 +269,108 @@ test("daily test summary applies proportional discount in integer kobo", () => {
     { category: "Lab", testCount: 2, totalAmount: 9000 },
     { category: "Radiology", testCount: 2, totalAmount: 35000 }
   ]);
+});
+
+test("test-category detail rows reconcile exactly with the category summary total (same discount math)", () => {
+  const summary = getDailyTestSummaryByCategory(orders, inventory, day);
+  const labSummary = summary.find((row) => row.category === "Lab");
+  const labRows = getTestRecordsByCategory(orders, inventory, day, "Lab");
+
+  assert.equal(labRows.length, labSummary.testCount);
+  assert.equal(labRows.reduce((sum, row) => sum + row.price, 0), labSummary.totalAmount);
+  assert.deepEqual(labRows.map((row) => row.price).sort((a, b) => a - b), [3600, 5400]);
+});
+
+test("hourly revenue buckets reconcile exactly with the KPI revenue card on a historical working date", () => {
+  const buckets = getHourlyRevenueBuckets(orders, day);
+  const { todaysRevenue } = getDashboardCardTotals(orders, day);
+
+  assert.equal(buckets.total, todaysRevenue);
+  assert.equal(buckets.hourly[8].revenue, 10000);
+  assert.equal(buckets.hourly[9].revenue, 15000);
+  assert.equal(buckets.hourly[10].revenue, 20000);
+  assert.equal(buckets.unspecified.revenue, 0);
+});
+
+test("hourly revenue buckets reconcile exactly with the KPI revenue card on today's date", () => {
+  const today = new Date();
+  const todaysOrders = [
+    { id: "today-1", date: today.toISOString(), time: "09:15 AM", total: 4000, status: "PAID", paymentStatus: "full", amountPaid: 4000, balance: 0, services: [] },
+    { id: "today-2", date: today.toISOString(), time: "02:45 PM", total: 6000, status: "PAID", paymentStatus: "full", amountPaid: 6000, balance: 0, services: [] }
+  ];
+  const buckets = getHourlyRevenueBuckets(todaysOrders, today);
+  const { todaysRevenue } = getDashboardCardTotals(todaysOrders, today);
+
+  assert.equal(buckets.total, todaysRevenue);
+  assert.equal(buckets.hourly[9].revenue, 4000);
+  assert.equal(buckets.hourly[14].revenue, 6000);
+});
+
+test("hourly revenue buckets never drop a record with a missing or malformed legacy time value, and still reconcile", () => {
+  const legacyOrders = [
+    ...orders,
+    { id: "legacy-1", patientName: "Legacy Empty Time", date: "2026-05-25T11:00:00.000Z", time: "", total: 2500, status: "PAID", paymentStatus: "full", amountPaid: 2500, balance: 0, services: [] },
+    { id: "legacy-2", patientName: "Legacy Bad Time", date: "2026-05-25T12:00:00.000Z", time: "N/A", total: 1500, status: "PAID", paymentStatus: "full", amountPaid: 1500, balance: 0, services: [] }
+  ];
+  const buckets = getHourlyRevenueBuckets(legacyOrders, day);
+  const { todaysRevenue } = getDashboardCardTotals(legacyOrders, day);
+
+  assert.equal(buckets.total, todaysRevenue);
+  assert.equal(buckets.unspecified.revenue, 4000);
+  assert.equal(buckets.unspecified.count, 2);
+});
+
+test("expense category breakdown sums reconcile with the input list's total", () => {
+  const expenses = [
+    { id: "e1", category: "Fuel", amount: 5000 },
+    { id: "e2", category: "Fuel", amount: 2000 },
+    { id: "e3", category: "Consumables", amount: 3000 },
+    { id: "e4", category: null, amount: 1000 }
+  ];
+  const breakdown = getExpenseCategoryBreakdown(expenses);
+  const totalIn = expenses.reduce((sum, expense) => sum + expense.amount, 0);
+  const totalOut = breakdown.reduce((sum, row) => sum + row.amount, 0);
+
+  assert.equal(totalOut, totalIn);
+  assert.deepEqual(breakdown[0], { category: "Fuel", count: 2, amount: 7000 });
+  assert.ok(breakdown.some((row) => row.category === "Uncategorized" && row.amount === 1000));
+});
+
+test("loadDashboardData's narrow-loader path (real api.loadDashboardData IPC shape) passes expenses and auditPreview through, not just orders", async () => {
+  const data = await loadDashboardData({
+    loadDashboardData: async () => ({
+      orders,
+      expenses: [{ id: "e1", category: "Fuel", amount: 5000 }],
+      auditPreview: [{ id: "a1", user: "Admin", action: "LOGIN", timestamp: "2026-05-25T08:00:00.000Z" }],
+      dashboardSummary: { cards: { todaysRevenue: 45000 } },
+      dashboardOnly: true,
+      dashboardDate: "2026-05-25"
+    })
+  });
+
+  assert.equal(data.orders.length, 4);
+  assert.deepEqual(data.expenses, [{ id: "e1", category: "Fuel", amount: 5000 }]);
+  assert.deepEqual(data.auditPreview, [{ id: "a1", user: "Admin", action: "LOGIN", timestamp: "2026-05-25T08:00:00.000Z" }]);
+});
+
+test("loadDashboardAuditPage never falls back to a full-history load when the narrow IPC method is unavailable", async () => {
+  const result = await loadDashboardAuditPage({}, { date: "2026-05-25", page: 0, pageSize: 50 });
+  assert.deepEqual(result, { auditLog: [], page: 0, pageSize: 50, total: 0, totalPages: 1 });
+});
+
+test("loadDashboardAuditPage passes through a real paginated result unchanged", async () => {
+  const result = await loadDashboardAuditPage({
+    loadDashboardAuditPage: async (options) => ({
+      auditLog: [{ id: "a2", user: "Staff", action: "VIEW", timestamp: "2026-05-25T09:00:00.000Z" }],
+      page: options.page,
+      pageSize: options.pageSize,
+      total: 63,
+      totalPages: 2
+    })
+  }, { date: "2026-05-25", page: 1, pageSize: 50 });
+
+  assert.equal(result.auditLog.length, 1);
+  assert.equal(result.page, 1);
+  assert.equal(result.total, 63);
+  assert.equal(result.totalPages, 2);
 });

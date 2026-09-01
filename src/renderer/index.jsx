@@ -4,6 +4,17 @@ const React = require("react");
 const { createRoot } = require("react-dom/client");
 const { App } = require("./App.jsx");
 const { routeFromLocation, shouldMountReact } = require("./routing");
+const { applySilhouetteUiStyles } = require("./dashboard/silhouetteUiStyles");
+const { applySilhouetteBillingStyles } = require("./billing/silhouetteBillingStyles");
+const { applySilhouetteClinicalStyles } = require("./clinical-services/silhouetteClinicalStyles");
+const { applySilhouetteDraftsStyles } = require("./drafts/silhouetteDraftsStyles");
+const { applySilhouettePatientModalStyles } = require("./shared/silhouettePatientModalStyles");
+const { applySilhouetteHeaderHandoffStyles } = require("./shared/silhouetteHeaderHandoffStyles");
+const { applySilhouetteInventoryStyles } = require("./inventory/silhouetteInventoryStyles");
+const { applySilhouettePRStyles } = require("./pr-management/silhouettePRStyles");
+const { applySilhouetteAuditStyles } = require("./audit/silhouetteAuditStyles");
+const { applySilhouetteAnalysisStyles } = require("./analysis/silhouetteAnalysisStyles");
+const { applySilhouetteRecordsStyles } = require("./records/silhouetteRecordsStyles");
 
 function performanceDebugEnabled() {
   if (typeof window === "undefined") return false;
@@ -6373,6 +6384,17 @@ function mountReactApp(options = {}) {
   const legacyWrapper = document.getElementById("app-wrapper");
   const rootElement = ensureReactRoot();
   applyReactShellStyles();
+  applySilhouetteUiStyles();
+  applySilhouetteBillingStyles();
+  applySilhouetteClinicalStyles();
+  applySilhouetteDraftsStyles();
+  applySilhouettePatientModalStyles();
+  applySilhouetteHeaderHandoffStyles();
+  applySilhouetteInventoryStyles();
+  applySilhouettePRStyles();
+  applySilhouetteAnalysisStyles();
+  applySilhouetteRecordsStyles();
+  applySilhouetteAuditStyles();
   applyPerformanceStyles();
   const electronAPI = options.electronAPI || window.electronAPI;
   const startupDataPromise = options.startupDataPromise || prefetchStartupData(electronAPI);

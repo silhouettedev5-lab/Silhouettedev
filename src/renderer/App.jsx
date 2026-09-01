@@ -1,10 +1,29 @@
 "use strict";
 
 const React = require("react");
+const {
+  Activity,
+  ArrowRight,
+  BarChart3,
+  Bell,
+  Calculator,
+  ClipboardList,
+  FileText,
+  FolderOpen,
+  LayoutDashboard,
+  Menu,
+  Megaphone,
+  Package,
+  Receipt,
+  Search,
+  Settings,
+  Wallet
+} = require("lucide-react");
 const { appendAuditLog, createUser, VALID_ROLES } = require("./settings/settingsLogic");
 const { buildReceiptHTML } = require("./billing/receiptTemplate");
 const { buildRecordView, formatCurrency } = require("./records/recordsLogic");
 const { ROUTES, DEFAULT_ROUTE, normalizeRoutePath, routeFromLocation } = require("./routing");
+const { AdminAccessRequiredModal } = require("./dashboard/ReactDashboardModule");
 
 const h = React.createElement;
 const SESSION_USER_KEY = "silhouette.react.currentUser";
@@ -405,18 +424,23 @@ function LegacyFallbackView() {
 }
 
 const NAV_ICONS = Object.freeze({
-  "/dashboard": "\u{1F3E0}",
-  "/billing": "\u{1F9FE}",
-  "/clinical-services": "\u{1FA7A}",
-  "/drafts": "\u{1F4DD}",
-  "/records": "\u{1F4CB}",
-  "/inventory": "\u{1F9EA}",
-  "/pr-management": "\u{1F91D}",
-  "/analysis": "\u{1F4CA}",
-  "/expenses": "\u{1F4B3}",
-  "/audit": "\u{1F550}",
-  "/settings": "\u2699\uFE0F"
+  "/dashboard": LayoutDashboard,
+  "/billing": Receipt,
+  "/clinical-services": Activity,
+  "/drafts": FileText,
+  "/records": ClipboardList,
+  "/inventory": Package,
+  "/pr-management": Megaphone,
+  "/analysis": BarChart3,
+  "/expenses": Wallet,
+  "/audit": FolderOpen,
+  "/settings": Settings
 });
+
+function ShellIcon({ icon: Icon, label }) {
+  const IconComponent = Icon || LayoutDashboard;
+  return h(IconComponent, { "aria-hidden": "true", focusable: "false", strokeWidth: 2 });
+}
 
 function findHeaderPatientMatches(orders = [], query = "", limit = 10) {
   const lowered = String(query || "").trim().toLowerCase();
@@ -516,11 +540,12 @@ function PatientRecordDetailModal({ history, loading, error, onClose, onReceipt,
   const displayName = (patient && patient.patientName) || "Patient Details";
   const displayPid = (patient && patient.pid) || "N/A";
   const phone = (activeVisit && (activeVisit.contact || activeVisit.phone)) || (patient && patient.contact) || "N/A";
-  return h("div", { className: `modal-overlay${nested ? " shell-nested-modal" : ""}`, onClick: onClose },
-    h("div", { className: "modal-content patient-modal records-detail-card", onClick: (event) => event.stopPropagation() },
+  const balanceDue = view ? Number(view.balance || 0) > 0 : false;
+  return h("div", { className: `modal-overlay react-fullscreen-modal records-detail-overlay patient-record-modal-overlay sil-ui-modal-overlay${nested ? " shell-nested-modal" : ""}`, onClick: onClose },
+    h("div", { className: "modal-content dashboard-stat-modal patient-modal records-detail-card", onClick: (event) => event.stopPropagation() },
       h("div", { className: "dashboard-modal-header records-modal-header" },
         h("h3", null, displayName),
-        h("button", { type: "button", className: "react-secondary-button", onClick: onClose }, "Close")
+        h("button", { type: "button", className: "sil-ui-modal-close", onClick: onClose, "aria-label": "Close" }, "×")
       ),
       loading ? h("div", { className: "module-muted" }, "Loading patient history...") : null,
       error ? h("div", { className: "module-error" }, error) : null,
@@ -550,20 +575,24 @@ function PatientRecordDetailModal({ history, loading, error, onClose, onReceipt,
       ) : null,
       view ? h("section", null,
         h("h4", null, "Services"),
-        h("div", { className: "records-service-list patient-service-list" },
-          view.services.length ? view.services.map((service, index) => h("div", { key: `${service.name}-${index}` },
-            h("span", null, `${service.name}${service.category ? ` (${service.category})` : ""}`),
-            h("strong", null, formatCurrency(service.price || 0))
-          )) : h("p", null, "No services recorded.")
-        )
+        view.services.length ? h("div", { className: "patient-services-table-wrap" },
+          h("table", { className: "patient-services-table" },
+            h("thead", null, h("tr", null, h("th", null, "Service"), h("th", null, "Category"), h("th", { className: "sil-ui-numeric-cell" }, "Price"))),
+            h("tbody", null, view.services.map((service, index) => h("tr", { key: `${service.name}-${index}` },
+              h("td", null, service.name),
+              h("td", null, service.category || "-"),
+              h("td", { className: "sil-ui-numeric-cell" }, formatCurrency(service.price || 0))
+            )))
+          )
+        ) : h("p", { className: "module-muted" }, "No services recorded.")
       ) : null,
-      view ? h("section", { className: "records-payment-box" },
+      view ? h("section", { className: `records-payment-box${balanceDue ? " balance-due" : " balance-clear"}` },
         h("h4", null, "Payment Summary"),
         h("div", null, h("span", null, "Total Bill:"), h("strong", null, formatCurrency(view.total))),
         h("div", null, h("span", null, "Discount:"), h("strong", null, formatCurrency(view.discount))),
         h("div", null, h("span", null, "Payment Method:"), h("strong", null, view.paymentMethod)),
         h("div", null, h("span", null, "Amount Paid:"), h("strong", null, formatCurrency(view.amountPaid))),
-        h("div", null, h("span", null, "Balance:"), h("strong", null, formatCurrency(view.balance)))
+        h("div", { className: "records-payment-balance-row" }, h("span", null, "Balance:"), h("strong", null, formatCurrency(view.balance)))
       ) : null,
       view ? h("div", { className: "modal-footer-actions" },
         h("button", { type: "button", className: "react-secondary-button", onClick: () => onReceipt(activeVisit) }, "View Receipt"),
@@ -578,7 +607,6 @@ function ShellUtilityPanel({ type, appData, electronAPI, onClose, onNavigate }) 
   const [selectedTests, setSelectedTests] = React.useState([]);
   const [selectedOrder, setSelectedOrder] = React.useState(null);
   const [receiptOrder, setReceiptOrder] = React.useState(null);
-  const [calendarDate, setCalendarDate] = React.useState(() => new Date().toISOString().slice(0, 10));
   const [calculatorOpen, setCalculatorOpen] = React.useState(false);
   const [activeCalculatorIndex, setActiveCalculatorIndex] = React.useState(0);
   const [testMatches, setTestMatches] = React.useState([]);
@@ -687,26 +715,11 @@ function ShellUtilityPanel({ type, appData, electronAPI, onClose, onNavigate }) 
     h("section", { className: `shell-floating-panel ${type === "calculator" ? "wide" : ""}`, onClick: (event) => event.stopPropagation() },
       h("div", { className: "shell-panel-header" },
         h("div", null,
-          h("h3", null, type === "calendar" ? "Calendar" : type === "calculator" ? "Test Price Calculator" : "Patient Search"),
-          h("p", null, type === "calendar" ? "Select day, month, and year" : type === "calculator" ? "Read-only pricing utility" : "Live patient lookup")
+          h("h3", null, type === "calculator" ? "Test Price Calculator" : "Patient Search"),
+          h("p", null, type === "calculator" ? "Read-only pricing utility" : "Live patient lookup")
         ),
         h("button", { type: "button", className: "shell-icon-button", onClick: onClose, "aria-label": "Close panel" }, "\u00D7")
       ),
-      type === "calendar" ? h("div", { className: "shell-calendar-picker" },
-        h("label", null, "Choose Date", h("input", {
-          className: "shell-panel-input",
-          type: "date",
-          value: calendarDate,
-          onChange: (event) => {
-            setCalendarDate(event.target.value);
-            window.dispatchEvent(new CustomEvent("silhouette-date-filter", { detail: { date: event.target.value } }));
-          }
-        })),
-        h("div", { className: "shell-selected-date" },
-          h("span", null, "Selected"),
-          h("strong", null, calendarDate || "No date selected")
-        )
-      ) : null,
       type === "calculator" ? h("div", { className: "calculator-panel-layout" },
         h(React.Fragment, null,
           h("div", { className: "calculator-search-card" },
@@ -987,7 +1000,7 @@ function HeaderPatientSearch({ onSelect }) {
   }
 
   return h("div", { className: "header-search-wrap" },
-    h("span", null, "\u{1F50D}"),
+    h("span", { className: "header-search-icon" }, h(ShellIcon, { icon: Search })),
     h("input", {
       value: query,
       onChange: (event) => { setQuery(event.target.value); setMatches([]); },
@@ -1083,13 +1096,28 @@ function WindowTitleBar({ title }) {
   );
 }
 
+const HEADER_HANDOFF_ROUTES = new Set(["/analysis", "/inventory", "/pr-management", "/records", "/audit", "/clinical-services"]);
+
 function AppShell({ currentPath, currentUser, appData, activeAppDate, onNavigate, onLogout, children }) {
   if (typeof window !== "undefined") {
     window.__silhouetteRenderCounts = window.__silhouetteRenderCounts || {};
     window.__silhouetteRenderCounts.AppShell = (window.__silhouetteRenderCounts.AppShell || 0) + 1;
     if (window.__silhouetteRenderCounts.AppShell <= 5) perfMark("AppShell render", `count=${window.__silhouetteRenderCounts.AppShell}`);
   }
-  const [collapsed, setCollapsed] = React.useState(false);
+  const [collapsed, setCollapsed] = React.useState(() => {
+    try {
+      return window.localStorage.getItem("silhouette.sidebarCollapsed") === "1";
+    } catch (_) {
+      return false;
+    }
+  });
+  React.useEffect(() => {
+    try {
+      window.localStorage.setItem("silhouette.sidebarCollapsed", collapsed ? "1" : "0");
+    } catch (_) {
+      // Local preference persistence is best-effort only.
+    }
+  }, [collapsed]);
   const [drawerOpen, setDrawerOpen] = React.useState(false);
   const [panel, setPanel] = React.useState(null);
   const [headerPatient, setHeaderPatient] = React.useState(null);
@@ -1097,6 +1125,15 @@ function AppShell({ currentPath, currentUser, appData, activeAppDate, onNavigate
   const [headerPatientError, setHeaderPatientError] = React.useState(null);
   const headerPatientRequestRef = React.useRef(0);
   const [headerReceipt, setHeaderReceipt] = React.useState(null);
+  const [headerAdminAccessPromptOpen, setHeaderAdminAccessPromptOpen] = React.useState(false);
+
+  function openAuditFromHeader() {
+    if (currentUser && currentUser.role === "Admin") {
+      onNavigate("/audit");
+      return;
+    }
+    setHeaderAdminAccessPromptOpen(true);
+  }
 
   function openPatientHistory(patient) {
     const requestId = ++headerPatientRequestRef.current;
@@ -1197,7 +1234,7 @@ function AppShell({ currentPath, currentUser, appData, activeAppDate, onNavigate
 
   return h(React.Fragment, null,
     h(WindowTitleBar, { title: companyName }),
-    h("div", { className: `react-app-shell ${collapsed ? "sidebar-collapsed" : ""} ${drawerOpen ? "sidebar-drawer-open" : ""}` },
+    h("div", { className: `react-app-shell sil-ui-shell ${collapsed ? "sidebar-collapsed" : ""} ${drawerOpen ? "sidebar-drawer-open" : ""}` },
     h("button", {
       type: "button",
       className: "sidebar-drawer-scrim",
@@ -1206,14 +1243,14 @@ function AppShell({ currentPath, currentUser, appData, activeAppDate, onNavigate
     }),
     h("aside", { className: "react-shell-sidebar", "aria-label": "React Navigation" },
       h("div", { className: "sidebar-logo-row" },
-        !collapsed && h(CompanyLogo, { companyProfile, electronAPI: window.electronAPI }),
+        h(CompanyLogo, { companyProfile, electronAPI: window.electronAPI }),
         !collapsed ? h("div", { className: "sidebar-logo-text" }, h("strong", null, companyName), h("span", null, "Diagnostics")) : null,
         h("button", {
           type: "button",
           className: "sidebar-collapse-button",
           onClick: () => setCollapsed((value) => !value),
           "aria-label": collapsed ? "Expand sidebar" : "Collapse sidebar"
-        }, collapsed ? "\u203A" : "\u2039")
+        }, collapsed ? ">" : "<")
       ),
       h("nav", { className: "sidebar-menu" },
         routes.map((route) => h("button", {
@@ -1226,7 +1263,7 @@ function AppShell({ currentPath, currentUser, appData, activeAppDate, onNavigate
           },
           title: route.label
         },
-          h("span", { className: "nav-icon" }, NAV_ICONS[route.path] || "\u2022"),
+          h("span", { className: "nav-icon" }, h(ShellIcon, { icon: NAV_ICONS[route.path] })),
           h("span", { className: "nav-label" }, route.label),
           route.path === "/drafts" && draftCount > 0 ? h("span", { className: "sidebar-draft-badge" }, String(draftCount)) : null
         ))
@@ -1239,11 +1276,11 @@ function AppShell({ currentPath, currentUser, appData, activeAppDate, onNavigate
         )
       ),
       h("button", { className: "sidebar-logout-button", type: "button", onClick: onLogout },
-        h("span", { className: "nav-icon" }, "\u2197"),
+        h("span", { className: "nav-icon" }, h(ShellIcon, { icon: ArrowRight })),
         h("span", { className: "nav-label" }, "Logout")
       )
     ),
-    h("div", { className: "react-shell-workspace" },
+    h("div", { className: `react-shell-workspace${HEADER_HANDOFF_ROUTES.has(currentPath) ? " header-handoff-shell" : ""}` },
       h("header", { className: "react-shell-header" },
         h("div", { className: "header-tool-left" },
           h("button", {
@@ -1251,19 +1288,40 @@ function AppShell({ currentPath, currentUser, appData, activeAppDate, onNavigate
             type: "button",
             onClick: () => setDrawerOpen((value) => !value),
             "aria-label": drawerOpen ? "Close navigation" : "Open navigation"
-          }, "\u2630"),
-          h("button", { className: "shell-action-button calculator-button", type: "button", onClick: () => setPanel("calculator"), "aria-label": "Open test price calculator" }, "\u{1F9EE}")
+          }, h(ShellIcon, { icon: Menu })),
+          h("div", { className: "sil-ui-header-brand" }, h(CompanyLogo, { companyProfile, electronAPI: window.electronAPI })),
+          h("button", { className: "shell-action-button calculator-button", type: "button", onClick: () => setPanel("calculator"), "aria-label": "Open test price calculator", title: "Test price calculator" }, h(ShellIcon, { icon: Calculator }))
         ),
         h(HeaderPatientSearch, { onSelect: openPatientHistory }),
         h("div", { className: "react-shell-actions" },
-          h("button", { className: "shell-action-button clinical-services-button", type: "button", onClick: () => onNavigate("/clinical-services"), "aria-label": "Clinical Services", title: "Clinical Services" }, "\u{1FA7A}"),
+          h("button", { className: "shell-action-button clinical-services-button", type: "button", onClick: () => onNavigate("/clinical-services"), "aria-label": "Clinical Services", title: "Clinical Services" }, h(ShellIcon, { icon: Activity })),
           h("div", { className: "shell-date-time" },
-            h("button", { className: "date-calendar-button", type: "button", onClick: () => setPanel("calendar"), "aria-label": "Open calendar filter" }, "\u{1F4C5}"),
             h(HeaderClock, { activeAppDate })
+          ),
+          h("button", { className: "shell-action-button", type: "button", onClick: openAuditFromHeader, "aria-label": "Open audit notifications", title: "Open audit history" }, h(ShellIcon, { icon: Bell })),
+          h("div", { className: "sil-ui-header-user", title: currentUser ? `${currentUser.fullName} (${currentUser.role})` : "Current user" },
+            h("div", { className: "sil-ui-header-avatar" }, initials),
+            h("div", { className: "sil-ui-header-user-copy" },
+              h("strong", null, currentUser ? currentUser.fullName : "Silhouette User"),
+              h("span", null, currentUser ? currentUser.role : "Staff")
+            )
           )
         )
       ),
       h("main", { className: "react-shell-main" }, children)
+    ),
+    h("nav", { className: "sil-ui-mobile-nav", "aria-label": "Mobile navigation" },
+      [
+        { path: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
+        { path: "/billing", label: "Billing", icon: Receipt },
+        { path: "/records", label: "Records", icon: ClipboardList }
+      ].map((route) => h("button", {
+        key: route.path,
+        type: "button",
+        className: currentPath === route.path ? "active" : "",
+        onClick: () => onNavigate(route.path)
+      }, h(ShellIcon, { icon: route.icon }), h("span", null, route.label))),
+      h("button", { type: "button", onClick: () => setDrawerOpen(true), "aria-label": "Open more navigation" }, h(ShellIcon, { icon: Menu }), h("span", null, "More"))
     ),
     h(PatientRecordDetailModal, {
       history: headerPatient,
@@ -1288,6 +1346,7 @@ function AppShell({ currentPath, currentUser, appData, activeAppDate, onNavigate
       )
     ) : null,
     closeConfirmOpen ? h(CloseConfirmationModal, { onCancel: () => setCloseConfirmOpen(false), onConfirm: confirmAppClose }) : null,
+    h(AdminAccessRequiredModal, { open: headerAdminAccessPromptOpen, onClose: () => setHeaderAdminAccessPromptOpen(false) }),
     h(ShellUtilityPanel, { type: panel, appData, electronAPI: window.electronAPI, onClose: () => setPanel(null), onNavigate })
     )
   );
@@ -1314,17 +1373,6 @@ function App({ initialPath, electronAPI, initialUser, initialData, startupDataPr
   const firstCommitLogged = React.useRef(false);
   const startupReadyNotified = React.useRef(false);
   const routeNavigationStartedAt = React.useRef(null);
-
-  React.useEffect(() => {
-    function handleAppDateFilter(event) {
-      const nextDate = event && event.detail ? event.detail.date : null;
-      if (!nextDate) return;
-      const parsed = new Date(`${nextDate}T00:00:00`);
-      if (!Number.isNaN(parsed.getTime())) setActiveAppDate(parsed);
-    }
-    window.addEventListener("silhouette-date-filter", handleAppDateFilter);
-    return () => window.removeEventListener("silhouette-date-filter", handleAppDateFilter);
-  }, []);
 
   function notifyStartupReady(reason = "startup-ready") {
     if (startupReadyNotified.current) return;
@@ -1514,6 +1562,11 @@ function App({ initialPath, electronAPI, initialUser, initialData, startupDataPr
     setPendingUser(null);
     setSuccessState(null);
     setAuthError("");
+    try {
+      window.sessionStorage.removeItem("silhouette.dashboardAssemblyShown");
+    } catch (_) {
+      // Best-effort local preference only.
+    }
     navigate(DEFAULT_ROUTE);
   }
 
@@ -1544,7 +1597,8 @@ function App({ initialPath, electronAPI, initialUser, initialData, startupDataPr
       return h(RouteModule, {
         currentUser,
         electronAPI: electronAPI || window.electronAPI,
-        initialData: routeInitialData
+        initialData: routeInitialData,
+        appDate: activeAppDate
       });
     }
     if (route.module === "clinical-services") {

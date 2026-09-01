@@ -2,6 +2,7 @@
 
 const React = require("react");
 const ReactDOM = require("react-dom");
+const { DataTablePagination } = require("../shared/DataTablePagination");
 const {
   buildAnalyticsCsv,
   buildAnalyticsReportHtml,
@@ -27,7 +28,6 @@ const {
 } = require("./analysisLogic");
 const { loadAnalysisData } = require("./storageClient");
 const { AssemblyLoader } = require("../shared/CardComponents");
-const { ResponsiveTableContainer } = require("../shared/ResponsiveTableContainer");
 const {
   calculateExpenseSummary,
   calculateProfitMetrics,
@@ -52,7 +52,7 @@ const MONTH_OPTIONS = [
   ["05", "May"], ["06", "June"], ["07", "July"], ["08", "August"],
   ["09", "September"], ["10", "October"], ["11", "November"], ["12", "December"]
 ];
-const REPORT_PAGE_SIZE = 10;
+const REPORT_PAGE_SIZE = 25;
 
 function renderPortal(node) {
   if (typeof document !== "undefined" && document.body) return ReactDOM.createPortal(node, document.body);
@@ -238,7 +238,7 @@ function ReportSummaryCards({ type, rows }) {
 
 function ReportRowsTable({ type, rows, startIndex = 0 }) {
   const headers = type === "hospital" ? ["S/N", "Hospital", "Patients", "Revenue", "Average Revenue per Patient", "Percentage"] : ["S/N", "PR Agent", "Patients", "Revenue Generated", "Commission", "Company Revenue", "Percentage"];
-  return h(ResponsiveTableContainer, { label: `${reportLabel(type)} report table` }, h("table", { className: "module-table analysis-report-table" },
+  return h("div", { className: "sil-ui-analysis-report-scroll", role: "region", "aria-label": `${reportLabel(type)} report table`, tabIndex: 0 }, h("table", { className: "module-table analysis-report-table" },
     h("thead", null, h("tr", null, headers.map((header) => h("th", { key: header }, header)))),
     h("tbody", null, rows.length === 0 ? h("tr", null, h("td", { colSpan: headers.length }, "No records found.")) : rows.map((row, index) => type === "hospital"
       ? h("tr", { key: `${row.hospital}-${startIndex + index}` }, h("td", null, String(startIndex + index + 1)), h("td", null, row.hospital), h("td", { className: "analysis-report-number" }, String(row.patients)), h("td", { className: "analysis-report-number" }, formatCurrency(row.revenue)), h("td", { className: "analysis-report-number" }, formatCurrency(row.averageRevenue)), h("td", { className: "analysis-report-number" }, formatPercentage(row.percentage)))
@@ -286,13 +286,11 @@ function ReferralFullRecordModal({ type, rows, filters, years, onFiltersChange, 
 }
 
 function AnalyticsFilters({ range, onChange, appDate }) {
-  return h("section", { className: "module-panel" },
-    h("h3", null, "Filter by Date Range"),
-    h("div", { className: "module-filter-grid" },
-      h("label", null, "Start Date", h("input", { type: "date", value: range.start || "", onChange: (event) => onChange({ ...range, start: event.target.value }) })),
-      h("label", null, "End Date", h("input", { type: "date", value: range.end || "", onChange: (event) => onChange({ ...range, end: event.target.value }) })),
-      h("button", { type: "button", className: "react-secondary-button", onClick: () => onChange(getDefaultDateRange(appDate)) }, "Reset to Last 30 Days")
-    )
+  return h("div", { className: "sil-ui-analysis-filterbar" },
+    h("span", { className: "sil-ui-analysis-filter-label" }, "Analysis period"),
+    h("label", { className: "sil-ui-analysis-filter-field" }, h("span", null, "Start Date"), h("input", { type: "date", value: range.start || "", onChange: (event) => onChange({ ...range, start: event.target.value }) })),
+    h("label", { className: "sil-ui-analysis-filter-field" }, h("span", null, "End Date"), h("input", { type: "date", value: range.end || "", onChange: (event) => onChange({ ...range, end: event.target.value }) })),
+    h("button", { type: "button", className: "react-secondary-button", onClick: () => onChange(getDefaultDateRange(appDate)) }, "Reset")
   );
 }
 
@@ -394,12 +392,20 @@ function OutstandingBalanceSection({ analytics, orders }) {
       h(Card, { label: "Outstanding Patients", value: String(outstanding.outstandingPatientCount), subtext: `${outstanding.installmentCount} installment records` })
     ),
     outstanding.patients.length === 0 ? h("div", { className: "module-empty" }, "No outstanding balances.") :
-      h(ResponsiveTableContainer, { label: "Outstanding balances table" }, h("table", { className: "module-table" },
+      h("div", { className: "sil-ui-analysis-data-scroll", role: "region", "aria-label": "Outstanding balances table", tabIndex: 0 }, h("table", { className: "module-table" },
         h("thead", null, h("tr", null, h("th", null, "Patient"), h("th", null, "PID"), h("th", null, "Date"), h("th", null, "Balance"))),
         h("tbody", null, outstanding.patients.slice(0, 10).map((patient) => h("tr", { key: `${patient.pid}-${patient.date}` },
           h("td", null, patient.patientName), h("td", null, patient.pid), h("td", null, patient.date), h("td", null, formatCurrency(patient.balance))
         )))
       ))
+  );
+}
+
+const ANALYSIS_TABS = [["overview", "Overview"], ["financial", "Financial"], ["expenses", "Expenses"], ["referrals", "PR / Referral"], ["staff", "Staff"], ["services", "Services"], ["trends", "Monthly Trends"]];
+
+function AnalysisTabs({ activeTab, onChange }) {
+  return h("nav", { className: "sil-ui-analysis-tabs", "aria-label": "Analysis domains" },
+    ANALYSIS_TABS.map(([id, label]) => h("button", { key: id, type: "button", role: "tab", "aria-selected": activeTab === id, className: `sil-ui-analysis-tab${activeTab === id ? " is-active" : ""}`, onClick: () => onChange(id) }, label))
   );
 }
 
@@ -422,12 +428,12 @@ function ServiceAnalyticsSection({ analytics, orders, inventory, range }) {
       h("div", null,
         h("h4", null, "Most Requested Tests"),
         service.topTests.length === 0 ? h("div", { className: "module-empty" }, "No tests recorded.") :
-          h(ResponsiveTableContainer, { label: "Most requested tests table" }, h("table", { className: "module-table" }, h("tbody", null, service.topTests.slice(0, 10).map((item) => h("tr", { key: item.name }, h("td", null, item.name), h("td", null, String(item.count)), h("td", null, formatCurrency(item.revenue)))))))
+          h("div", { className: "sil-ui-analysis-data-scroll", role: "region", "aria-label": "Most requested tests table", tabIndex: 0 }, h("table", { className: "module-table sil-ui-analysis-data-table" }, h("thead", null, h("tr", null, h("th", null, "Service"), h("th", { className: "analysis-report-number" }, "Count"), h("th", { className: "analysis-report-number" }, "Revenue"))), h("tbody", null, service.topTests.slice(0, 10).map((item) => h("tr", { key: item.name }, h("td", null, item.name), h("td", { className: "analysis-report-number" }, String(item.count)), h("td", { className: "analysis-report-number" }, formatCurrency(item.revenue)))))))
       ),
       h("div", null,
         h("h4", null, "Category Totals"),
         service.categoryTotals.length === 0 ? h("div", { className: "module-empty" }, "No categories recorded.") :
-          h(ResponsiveTableContainer, { label: "Service category totals table" }, h("table", { className: "module-table" }, h("tbody", null, service.categoryTotals.slice(0, 10).map((item) => h("tr", { key: item.category }, h("td", null, item.category), h("td", null, String(item.count)), h("td", null, formatCurrency(item.revenue)))))))
+          h("div", { className: "sil-ui-analysis-data-scroll", role: "region", "aria-label": "Service category totals table", tabIndex: 0 }, h("table", { className: "module-table sil-ui-analysis-data-table" }, h("thead", null, h("tr", null, h("th", null, "Category"), h("th", { className: "analysis-report-number" }, "Tests"), h("th", { className: "analysis-report-number" }, "Revenue"))), h("tbody", null, service.categoryTotals.slice(0, 10).map((item) => h("tr", { key: item.category }, h("td", null, item.category), h("td", { className: "analysis-report-number" }, String(item.count)), h("td", { className: "analysis-report-number" }, formatCurrency(item.revenue)))))))
       )
     )
   );
@@ -476,6 +482,7 @@ function ReferralAnalyticsSection({ analytics, orders, prList, inventory, range,
       h("div", null, h("h3", null, "Referral Reporting Center"), h("p", { className: "module-muted" }, "Open PR agent and hospital reports with month, year, print, and Excel export controls.")),
       h("span", { className: "analysis-report-badge" }, `${referrals.prTotals.length} PR sources | ${referrals.hospitalTotals.length} hospitals`)
     ),
+    h(ReportSummaryCards, { type: "pr", rows: prRows }),
     h("div", { className: "analysis-chart-grid" },
       h(ReportChartCard, { title: "PR Agent Reporting", description: "Top 10 PR agents with revenue, commission, patient count, and contribution details.", type: "donut", data: prChart, onOpen: () => setActiveSummary("pr") }),
       h(ReportChartCard, { title: "Hospital Reporting", description: "Top 10 hospitals with patient volume, revenue, average revenue, and contribution details.", type: "bar", data: hospitalChart, onOpen: () => setActiveSummary("hospital") })
@@ -509,9 +516,14 @@ function StaffAnalyticsSection({ analytics, orders }) {
   const chartData = React.useMemo(() => staff.slice(0, 8).map((item) => ({ label: item.staffName, value: item.revenue, display: formatCurrency(item.revenue) })), [staff]);
   return h("section", { className: "module-panel" },
     h("h3", null, "Staff Analytics"),
+    h("div", { className: "module-stat-grid" },
+      h(Card, { label: "Active Staff", value: String(staff.length), subtext: "Staff with selected-period activity" }),
+      h(Card, { label: "Staff Revenue", value: formatCurrency(staff.reduce((sum, item) => sum + Number(item.revenue || 0), 0)), subtext: "Existing order totals" }),
+      h(Card, { label: "Top Staff", value: staff[0]?.staffName || "No activity", subtext: staff[0] ? `${staff[0].orders} orders processed` : "Selected period" })
+    ),
     h(ChartCard, { title: "Staff Revenue", description: "Horizontal comparison of revenue handled by staff.", type: "horizontal", data: chartData }),
     staff.length === 0 ? h("div", { className: "module-empty" }, "No staff activity recorded.") :
-      h(ResponsiveTableContainer, { label: "Staff analytics table" }, h("table", { className: "module-table" },
+      h("div", { className: "sil-ui-analysis-data-scroll", role: "region", "aria-label": "Staff analytics table", tabIndex: 0 }, h("table", { className: "module-table" },
         h("thead", null, h("tr", null, h("th", null, "Staff"), h("th", null, "Orders"), h("th", null, "Revenue"), h("th", null, "Tests"))),
         h("tbody", null, staff.map((item) => h("tr", { key: item.staffName }, h("td", null, item.staffName), h("td", null, String(item.orders)), h("td", null, formatCurrency(item.revenue)), h("td", null, String(item.testCount)))))
       ))
@@ -639,6 +651,7 @@ function ReactAnalysisModule({ currentUser, electronAPI, initialData, appDate = 
   const [range, setRange] = React.useState(getDefaultDateRange(stableAppDate));
   const [prFilters, setPrFilters] = React.useState(() => getInitialReportFilters(stableAppDate));
   const [hospitalFilters, setHospitalFilters] = React.useState(() => getInitialReportFilters(stableAppDate));
+  const [activeTab, setActiveTab] = React.useState("overview");
   const [data, setData] = React.useState(initialData || null);
   const [loading, setLoading] = React.useState(!initialData);
   const [refreshing, setRefreshing] = React.useState(false);
@@ -690,25 +703,29 @@ function ReactAnalysisModule({ currentUser, electronAPI, initialData, appDate = 
   const filteredStats = data.analytics?.filteredStats || calculateFilteredStats(data.orders || [], range);
   console.info(`[LOADER] Analysis post-load filter sourceRows=${Array.isArray(data.orders) ? data.orders.length : 0} selectedRangeRows=${filteredStats.orderCount} range=${JSON.stringify(range)}`);
 
-  return h("section", { className: "react-module" },
-    h("div", { className: "module-title-row" },
-      h("h2", null, "Analytics & Reports"),
-      h("div", { className: "module-actions" },
-        refreshing ? h("span", { className: "module-muted", role: "status" }, "Updating...") : null,
-        h("button", { type: "button", className: "react-secondary-button", onClick: load, disabled: refreshing }, "Refresh")
-      )
+  let activeContent;
+  if (activeTab === "financial") activeContent = h(React.Fragment, null, h(PaymentAnalyticsSection, { analytics: data.analytics?.payment, orders: data.orders }), h(OutstandingBalanceSection, { analytics: data.analytics?.outstanding, orders: data.orders }));
+  else if (activeTab === "expenses") activeContent = h(ExpenseAnalyticsSection, { analytics: data.analytics?.expense, expenses: data.expenses || [], orders: data.orders, appDate: stableAppDate });
+  else if (activeTab === "referrals") activeContent = h(ReferralAnalyticsSection, { analytics: data.analytics, orders: data.orders, prList: data.prList, inventory: data.inventory, range, appDate: stableAppDate, companyProfile: data.companyProfile, prFilters, hospitalFilters, onPrFiltersChange: setPrFilters, onHospitalFiltersChange: setHospitalFilters });
+  else if (activeTab === "staff") activeContent = h(StaffAnalyticsSection, { analytics: data.analytics?.staff, orders: data.orders });
+  else if (activeTab === "services") activeContent = h(ServiceAnalyticsSection, { analytics: data.analytics?.service, orders: data.orders, inventory: data.inventory, range });
+  else if (activeTab === "trends") activeContent = h(RevenueTrendSection, { analytics: data.analytics?.trends, orders: data.orders });
+  else activeContent = h(React.Fragment, null, h(RevenueSummaryCards, { analytics: data.analytics, orders: data.orders, range, appDate: stableAppDate }), h(AnalyticsExportPanel, { data, range, appDate: stableAppDate }));
+
+  return h("section", { className: "react-module analysis-workspace-module" },
+    h("div", { className: "sil-ui-analysis-sticky-stack" },
+      h("div", { className: "sil-ui-analysis-toolbar" },
+        h("h2", null, "Analytics & Reports"),
+        h(AnalyticsFilters, { range, onChange: setRange, appDate: stableAppDate }),
+        h("div", { className: "module-actions" },
+          h("span", { className: `sil-ui-analysis-status${refreshing ? " is-visible" : ""}`, role: "status", "aria-live": "polite" }, refreshing ? "Updating..." : ""),
+          h("button", { type: "button", className: "react-secondary-button", onClick: load, disabled: refreshing }, "Refresh")
+        )
+      ),
+      h(AnalysisTabs, { activeTab, onChange: setActiveTab })
     ),
     error ? h("div", { className: "module-error" }, error) : null,
-    h(AnalyticsFilters, { range, onChange: setRange, appDate: stableAppDate }),
-    h(RevenueSummaryCards, { analytics: data.analytics, orders: data.orders, range, appDate: stableAppDate }),
-    h(ExpenseAnalyticsSection, { analytics: data.analytics?.expense, expenses: data.expenses || [], orders: data.orders, appDate: stableAppDate }),
-    h(PaymentAnalyticsSection, { analytics: data.analytics?.payment, orders: data.orders }),
-    h(OutstandingBalanceSection, { analytics: data.analytics?.outstanding, orders: data.orders }),
-    h(ServiceAnalyticsSection, { analytics: data.analytics?.service, orders: data.orders, inventory: data.inventory, range }),
-    h(ReferralAnalyticsSection, { analytics: data.analytics, orders: data.orders, prList: data.prList, inventory: data.inventory, range, appDate: stableAppDate, companyProfile: data.companyProfile, prFilters, hospitalFilters, onPrFiltersChange: setPrFilters, onHospitalFiltersChange: setHospitalFilters }),
-    h(StaffAnalyticsSection, { analytics: data.analytics?.staff, orders: data.orders }),
-    h(RevenueTrendSection, { analytics: data.analytics?.trends, orders: data.orders }),
-    h(AnalyticsExportPanel, { data, range, appDate: stableAppDate })
+    h("div", { className: "sil-ui-analysis-tab-content", key: activeTab }, activeContent)
   );
 }
 
@@ -716,6 +733,7 @@ module.exports = {
   AnalyticsExportPanel,
   ExportPreviewModal,
   AnalyticsFilters,
+  AnalysisTabs,
   OutstandingBalanceSection,
   PaymentAnalyticsSection,
   ExpenseAnalyticsSection,

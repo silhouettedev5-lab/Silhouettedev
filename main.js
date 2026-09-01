@@ -378,6 +378,28 @@ function loadDashboardDataInWorker(options) {
   });
 }
 
+function loadDashboardAuditPageInWorker(options) {
+  return new Promise((resolve, reject) => {
+    const worker = getSaveWorker();
+    const id = ++saveWorkerRequestId;
+    logPerf("Worker dashboard audit page request sent", `id=${id}`);
+    saveWorkerCallbacks.set(id, { resolve, reject });
+    worker.send({
+      type: "load-dashboard-audit-page",
+      id,
+      options: options || {},
+      paths: {
+        userDataPath: app.getPath("userData"),
+        legacyFilePath: getLegacyFilePath()
+      }
+    }, (error) => {
+      if (!error) return;
+      saveWorkerCallbacks.delete(id);
+      reject(error);
+    });
+  });
+}
+
 function loadModuleDataInWorker(moduleName, options) {
   return new Promise((resolve, reject) => {
     const worker = getSaveWorker();
@@ -815,6 +837,20 @@ ipcMain.handle("load-dashboard-data", async (event, options) => {
   } catch (error) {
     console.error("[LOAD] Dashboard data worker failed:", error);
     return { users: [], prList: [], inventory: [], drafts: [], orders: [], auditLog: [], expenses: [], companyProfile: {}, dashboardOnly: true };
+  }
+});
+
+ipcMain.handle("load-dashboard-audit-page", async (event, options) => {
+  try {
+    const startedAt = Date.now();
+    logPerf("ipc load-dashboard-audit-page started");
+    await flushQueuedSaveBeforeLoad();
+    const data = await loadDashboardAuditPageInWorker(options || {});
+    logPerf("ipc load-dashboard-audit-page completed", `duration=${Date.now() - startedAt}ms rows=${Array.isArray(data.auditLog) ? data.auditLog.length : 0} total=${data.total || 0}`);
+    return data || {};
+  } catch (error) {
+    console.error("[LOAD] Dashboard audit page worker failed:", error);
+    return { auditLog: [], page: 0, pageSize: 50, total: 0, totalPages: 1 };
   }
 });
 

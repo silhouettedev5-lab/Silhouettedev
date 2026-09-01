@@ -222,6 +222,40 @@ function getPatientsByPaymentMethod(orders, date, method) {
   return patients.sort((a, b) => b.amount - a.amount);
 }
 
+// Shared by getDailyTestSummaryByCategory (aggregated) and
+// getTestRecordsByCategory (row-level) so a category's line items always
+// sum to the same discount-adjusted total the summary table/chart show -
+// the discount is applied proportionally per order, in integer kobo, same
+// as the original aggregation logic; this only factors that math out to
+// also run per-service instead of only per-category-total.
+function getOrderServiceEffectiveEntries(order, inventory) {
+  const services = Array.isArray(order?.services) ? order.services : [];
+  const subtotalK = Math.round(services.reduce((sum, service) => {
+    const price = service && typeof service === "object" ? (service.price || 0) : 0;
+    return sum + Math.round(price * 100);
+  }, 0));
+  const discountK = Math.round((order?.discount || 0) * 100);
+  const discountRatio = (subtotalK > 0 && discountK > 0) ? (discountK / subtotalK) : 0;
+
+  return services.map((service) => {
+    const category = service && service.category ? service.category : "Uncategorized";
+    let originalPrice = 0;
+    let name = String(service);
+
+    if (service && typeof service === "object") {
+      originalPrice = service.price || 0;
+      name = service.name || name;
+    } else if (typeof service === "string") {
+      const inv = (inventory || []).find((item) => item?.name === service);
+      originalPrice = inv ? (inv.price || 0) : 0;
+    }
+
+    const originalK = Math.round(originalPrice * 100);
+    const effectiveK = Math.round(originalK * (1 - discountRatio));
+    return { category, name, effectiveAmount: Number((effectiveK / 100).toFixed(2)) };
+  });
+}
+
 function getDailyTestSummaryByCategory(orders, inventory, date) {
   const summary = {};
   const dateString = toDateString(date);
@@ -229,41 +263,46 @@ function getDailyTestSummaryByCategory(orders, inventory, date) {
   validOrders(orders)
     .filter((order) => toDateString(order?.date) === dateString)
     .forEach((order) => {
-      const services = Array.isArray(order?.services) ? order.services : [];
-      const subtotalK = Math.round(services.reduce((sum, service) => {
-        const price = service && typeof service === "object" ? (service.price || 0) : 0;
-        return sum + Math.round(price * 100);
-      }, 0));
-      const discountK = Math.round((order?.discount || 0) * 100);
-      const discountRatio = (subtotalK > 0 && discountK > 0) ? (discountK / subtotalK) : 0;
-
-      services.forEach((service) => {
-        const category = service && service.category ? service.category : "Uncategorized";
-        let originalPrice = 0;
-
-        if (service && typeof service === "object") {
-          originalPrice = service.price || 0;
-        } else if (typeof service === "string") {
-          const inv = (inventory || []).find((item) => item?.name === service);
-          originalPrice = inv ? (inv.price || 0) : 0;
-        }
-
-        const originalK = Math.round(originalPrice * 100);
-        const effectiveK = Math.round(originalK * (1 - discountRatio));
-
-        if (!summary[category]) {
-          summary[category] = { testCount: 0, totalAmountK: 0 };
-        }
-        summary[category].testCount++;
-        summary[category].totalAmountK += effectiveK;
+      getOrderServiceEffectiveEntries(order, inventory).forEach((entry) => {
+        if (!summary[entry.category]) summary[entry.category] = { testCount: 0, totalAmount: 0 };
+        summary[entry.category].testCount++;
+        summary[entry.category].totalAmount = Number((summary[entry.category].totalAmount + entry.effectiveAmount).toFixed(2));
       });
     });
 
   return Object.entries(summary).map(([category, data]) => ({
     category,
     testCount: data.testCount,
-    totalAmount: Number((data.totalAmountK / 100).toFixed(2))
+    totalAmount: data.totalAmount
   }));
+}
+
+// Row-level (not aggregated) test records for one category on one date -
+// the same filtering pass and discount math as getDailyTestSummaryByCategory,
+// but returning one row per test performed instead of a per-category total,
+// so a category's rows always sum to that category's summary/chart total.
+// `date` is required, matching every other Dashboard detail selector: never
+// a silent "today" fallback.
+function getTestRecordsByCategory(orders, inventory, date, category) {
+  const dateString = toDateString(date);
+  const rows = [];
+
+  validOrders(orders)
+    .filter((order) => toDateString(order?.date) === dateString)
+    .forEach((order) => {
+      getOrderServiceEffectiveEntries(order, inventory).forEach((entry) => {
+        if (entry.category !== category) return;
+        rows.push({
+          patientName: order?.patientName || "Unknown",
+          pid: order?.patientId || order?.pid || "N/A",
+          testName: entry.name,
+          price: entry.effectiveAmount,
+          time: order?.time || "N/A"
+        });
+      });
+    });
+
+  return rows;
 }
 
 function getTodaysRevenuePatients(orders, appDate = new Date()) {
@@ -326,6 +365,70 @@ function getTodaysOutstandingPatients(orders, appDate = new Date()) {
       hospital: order?.referringHospital || "N/A"
     }))
     .sort((a, b) => b.balance - a.balance);
+}
+
+// Billing writes order.time as a free-form locale string (e.g. "02:14 AM"),
+// not a guaranteed-present or uniformly-formatted field on older records.
+// This defensively extracts an hour-of-day, never throwing, and returns
+// null (not 0) when the value can't be parsed so callers can bucket it
+// explicitly instead of silently mis-attributing it to midnight.
+function parseOrderHour(timeValue) {
+  if (!timeValue) return null;
+  const match = String(timeValue).trim().match(/^(\d{1,2}):(\d{2})\s*(AM|PM)?/i);
+  if (!match) return null;
+  const rawHour = parseInt(match[1], 10);
+  if (Number.isNaN(rawHour)) return null;
+  const meridiem = match[3] ? match[3].toUpperCase() : null;
+  if (meridiem) {
+    if (rawHour < 1 || rawHour > 12) return null;
+    const hour = rawHour % 12;
+    return meridiem === "PM" ? hour + 12 : hour;
+  }
+  // No AM/PM marker on the record: treat it as already 24-hour.
+  if (rawHour < 0 || rawHour > 23) return null;
+  return rawHour;
+}
+
+// Sums every selected-day order's total into an hour-of-day bucket (or an
+// explicit "unspecified" bucket when its time can't be parsed) so that
+// hourly.reduce(+revenue) + unspecified.revenue always equals the sum of
+// every selected-day order's total - matching cards.todaysRevenue exactly,
+// never silently dropping a row with a malformed/legacy time value.
+function getHourlyRevenueBuckets(orders, date) {
+  const dateString = toDateString(date);
+  const hourly = Array.from({ length: 24 }).map((_, hour) => ({ hour, revenue: 0, count: 0 }));
+  const unspecified = { revenue: 0, count: 0 };
+
+  validOrders(orders)
+    .filter((order) => toDateString(order?.date) === dateString)
+    .forEach((order) => {
+      const amount = Number(order?.total || 0);
+      const hour = parseOrderHour(order?.time);
+      if (hour === null) {
+        unspecified.revenue += amount;
+        unspecified.count += 1;
+      } else {
+        hourly[hour].revenue += amount;
+        hourly[hour].count += 1;
+      }
+    });
+
+  const total = hourly.reduce((sum, bucket) => sum + bucket.revenue, 0) + unspecified.revenue;
+  return { hourly, unspecified, total };
+}
+
+// Groups an already date-bounded expense list (the caller is responsible
+// for the bound - this does not re-filter by date) into per-category
+// totals, sorted by amount descending.
+function getExpenseCategoryBreakdown(expenses = []) {
+  const totals = {};
+  (expenses || []).filter(Boolean).forEach((expense) => {
+    const category = expense.category || "Uncategorized";
+    if (!totals[category]) totals[category] = { category, count: 0, amount: 0 };
+    totals[category].count += 1;
+    totals[category].amount += Number(expense.amount || 0);
+  });
+  return Object.values(totals).sort((a, b) => b.amount - a.amount);
 }
 
 function getQuickStatPatients(orders, statType, appDate = new Date()) {
@@ -415,13 +518,16 @@ module.exports = {
   getDailyPaymentSummary,
   getDailyTestSummaryByCategory,
   getDashboardCardTotals,
+  getExpenseCategoryBreakdown,
   getExpenseProfitTotals,
   getExpensesForDate,
+  getHourlyRevenueBuckets,
   getNavigationActions,
   getOrderStats,
   getPatientsByPaymentMethod,
   getPaymentStats,
   getQuickStatPatients,
+  getTestRecordsByCategory,
   getTodaysDiscountPatients,
   getTodaysDiscounts,
   getTodaysFullPaymentPatients,

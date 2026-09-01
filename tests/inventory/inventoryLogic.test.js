@@ -13,6 +13,7 @@ const {
   deleteInventoryItem,
   filterInventory,
   getInventoryCategories,
+  paginateRows,
   renameCategory,
   searchInventory,
   sortInventory,
@@ -59,6 +60,17 @@ test("search supports service name, category, and price partial matches", () => 
 test("filtering supports category and legacy sorting options", () => {
   assert.deepEqual(filterInventory(sampleInventory, { category: "LAB" }).map((item) => item.id), [10]);
   assert.deepEqual(filterInventory(sampleInventory, { sortBy: "price-desc" }).map((item) => item.id), [20, 12, 10]);
+});
+
+test("pagination bounds the Inventory table and clamps an out-of-range page", () => {
+  const rows = Array.from({ length: 53 }, (_, index) => ({ id: index + 1 }));
+  const first = paginateRows(rows, 1);
+  const last = paginateRows(rows, 99);
+  assert.equal(first.rows.length, 25);
+  assert.equal(first.total, 53);
+  assert.equal(first.totalPages, 3);
+  assert.equal(last.page, 3);
+  assert.equal(last.rows.length, 3);
 });
 
 test("create item preserves legacy item structure and next id", () => {

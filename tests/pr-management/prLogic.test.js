@@ -13,6 +13,7 @@ const {
   deletePRContact,
   filterPRContacts,
   getHospitalGroups,
+  paginateRows,
   searchPRContacts,
   updatePRContact,
   validatePRContact
@@ -35,6 +36,17 @@ test("listing, search, filtering, and hospital grouping preserve PR fields", () 
   assert.deepEqual(searchPRContacts(prList, "0801").map((pr) => pr.id), [1]);
   assert.deepEqual(filterPRContacts(prList, { hospital: "City Hospital" }).map((pr) => pr.id), [1]);
   assert.deepEqual(getHospitalGroups(prList).map((group) => group.hospital), ["City Hospital", "Unassigned"]);
+});
+
+test("pagination bounds the PR table and clamps an out-of-range page", () => {
+  const rows = Array.from({ length: 51 }, (_, index) => ({ id: index + 1 }));
+  const first = paginateRows(rows, 1);
+  const last = paginateRows(rows, 99);
+  assert.equal(first.rows.length, 25);
+  assert.equal(first.total, 51);
+  assert.equal(first.totalPages, 3);
+  assert.equal(last.page, 3);
+  assert.equal(last.rows.length, 1);
 });
 
 test("create, edit, delete, validation, and duplicate detection match legacy PR workflow", () => {

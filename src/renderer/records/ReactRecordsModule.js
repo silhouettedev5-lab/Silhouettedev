@@ -19,6 +19,7 @@ const {
 } = require("./recordsLogic");
 const { loadRecordsData, updatePayment, deleteRecordOrder } = require("./storageClient");
 const { AssemblyLoader } = require("../shared/CardComponents");
+const { DataTablePagination } = require("../shared/DataTablePagination");
 const { buildReceiptHTML } = require("../billing/receiptTemplate");
 const { getCachedCompanyLogo, loadCompanyLogo: loadCachedCompanyLogo } = require("../shared/companyLogoCache");
 
@@ -96,8 +97,58 @@ function RecordCard({ order, onOpen }) {
   );
 }
 
+function getRecordServicesLabel(order) {
+  const names = (order?.services || [])
+    .map((service) => typeof service === "string" ? service : service?.name)
+    .filter(Boolean);
+  if (names.length === 0) return "No services";
+  if (names.length === 1) return names[0];
+  return `${names[0]} +${names.length - 1}`;
+}
+
+function getRecordPaymentLabel(order) {
+  if (order?.paymentStatus === "full" || order?.status === "PAID") return "Paid";
+  if (order?.paymentStatus === "installment") return "Installment";
+  if (order?.status === "PENDING") return "Pending";
+  return order?.paymentStatus || order?.status || "Unknown";
+}
+
+function RecordsTable({ records, onOpen }) {
+  if (records.length === 0) {
+    return h("div", { className: "records-empty sil-ui-rec-empty" }, "No records found for the selected filter.");
+  }
+  return h("div", { className: "sil-ui-rec-table-scroll", role: "region", "aria-label": "Patient records table", tabIndex: 0 },
+    h("table", { className: "sil-ui-rec-table" },
+      h("thead", null, h("tr", null,
+        h("th", null, "Patient"),
+        h("th", null, "PID"),
+        h("th", null, "Date"),
+        h("th", null, "Tests"),
+        h("th", { className: "sil-ui-rec-numeric" }, "Amount"),
+        h("th", null, "Payment Status"),
+        h("th", null, "Processed By"),
+        h("th", { className: "sil-ui-rec-actions-heading" }, "Actions")
+      )),
+      h("tbody", null, records.filter(Boolean).map((order) => {
+        const paymentLabel = getRecordPaymentLabel(order);
+        const paymentTone = String(paymentLabel).toLowerCase().replace(/\s+/g, "-");
+        return h("tr", { key: String(order?.id || `${order?.pid || "record"}-${order?.date || ""}`) },
+          h("td", { className: "sil-ui-rec-patient-cell" }, h("strong", null, order?.patientName || "Unknown Patient")),
+          h("td", { className: "sil-ui-rec-pid-cell" }, order?.pid || "-"),
+          h("td", { className: "sil-ui-rec-date-cell" }, toDateString(order?.date) || "-"),
+          h("td", { className: "sil-ui-rec-tests-cell", title: (order?.services || []).map((service) => typeof service === "string" ? service : service?.name).filter(Boolean).join(", ") }, getRecordServicesLabel(order)),
+          h("td", { className: "sil-ui-rec-numeric" }, formatCurrency(order?.total || 0)),
+          h("td", null, h("span", { className: `sil-ui-rec-payment-badge is-${paymentTone}` }, paymentLabel)),
+          h("td", { className: "sil-ui-rec-staff-cell" }, order?.staffName || "-"),
+          h("td", { className: "sil-ui-rec-actions-cell" }, h("button", { type: "button", className: "react-secondary-button", onClick: () => onOpen(order?.id || null) }, "View"))
+        );
+      }))
+    )
+  );
+}
+
 function RecordsFilters({ filters, recordsViewDate, onFiltersChange, onDateChange, onClear }) {
-  return h("section", { className: "records-panel" },
+  return h("section", { className: "records-panel sil-ui-rec-toolbar" },
     h("div", { className: "records-filter-grid" },
       h("label", null, "Filter By",
         h("select", {
@@ -561,7 +612,7 @@ function ReactRecordsModule({ currentUser, electronAPI, initialData, appDate = n
             patchFilters({ filterType: "date", date: event.target.value, searchAllRecords: false });
           }
         })),
-        refreshing ? h("span", { className: "module-muted", role: "status" }, "Updating...") : null,
+        h("span", { className: `sil-ui-rec-status-slot${refreshing ? " is-visible" : ""}`, role: "status", "aria-live": "polite" }, refreshing ? "Updating..." : ""),
         h("button", { type: "button", className: "react-secondary-button", onClick: () => load(page), disabled: refreshing }, "Refresh"),
         h("button", { type: "button", className: "react-secondary-button", disabled: !canExport, onClick: () => {
           if (!canExport) return;
@@ -594,8 +645,8 @@ function ReactRecordsModule({ currentUser, electronAPI, initialData, appDate = n
         setFilters({ filterType: "all", searchQuery: "", searchAllRecords: false, paymentStatus: "all" });
       }
     }),
-    h("section", { className: "records-panel" },
-      h("div", { className: "records-modal-header" },
+    h("section", { className: "records-panel sil-ui-rec-table-card" },
+      h("div", { className: "records-modal-header sil-ui-rec-table-header" },
         h("h3", null, `Daily Log (${totalRecords} record${totalRecords === 1 ? "" : "s"})`),
         h("button", { type: "button", className: "react-secondary-button", disabled: filteredRecords.length === 0 || filters.searchAllRecords, onClick: () => {
           const printView = filteredRecords;
@@ -606,14 +657,15 @@ function ReactRecordsModule({ currentUser, electronAPI, initialData, appDate = n
           popup.print();
         } }, "Print Daily Record")
       ),
-      filteredRecords.length === 0
-        ? h("div", { className: "records-empty" }, "No records found for the selected filter.")
-        : h("div", { className: "records-list" }, filteredRecords.filter(Boolean).map((order, index) => h(RecordCard, { key: `${order?.id || "record"}-${order?.displayLabel || index}`, order, onOpen: setSelectedId }))),
-      serverPaged && totalPages > 1 ? h("div", { className: "module-actions end" },
-        h("button", { type: "button", className: "react-secondary-button", disabled: safePage === 0, onClick: () => setPage((current) => Math.max(0, current - 1)) }, "Previous"),
-        h("span", null, `Page ${safePage + 1} of ${totalPages}`),
-        h("button", { type: "button", className: "react-secondary-button", disabled: safePage >= totalPages - 1, onClick: () => setPage((current) => current + 1) }, "Next")
-      ) : null
+      h(RecordsTable, { records: filteredRecords, onOpen: setSelectedId }),
+      serverPaged ? h(DataTablePagination, {
+        page: safePage + 1,
+        pageSize: RECORDS_PAGE_SIZE,
+        total: totalRecords,
+        totalPages,
+        itemLabel: "records",
+        onPageChange: (nextPage) => setPage(nextPage - 1)
+      }) : null
     ),
     deletePrepared ? h(DeleteRecordModal, { prepared: deletePrepared, deleting: String(deletingId || "") === String(deletePrepared.record?.id || ""), onCancel: () => setDeletePrepared(null), onConfirm: confirmDeleteRecord }) : null,
     h(RecordDetailModal, {
@@ -667,6 +719,7 @@ module.exports = {
   RecordDetailModal,
   DeleteRecordModal,
   RecordsFilters,
+  RecordsTable,
   ReceiptPreviewModal,
   StatCard
 };

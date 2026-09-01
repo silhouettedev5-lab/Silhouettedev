@@ -6,6 +6,7 @@ contextBridge.exposeInMainWorld("electronAPI", {
   loadData: () => ipcRenderer.invoke("load-data"),
   loadAuditPage: (options) => ipcRenderer.invoke("load-audit-page", options || {}),
   loadDashboardData: (options) => ipcRenderer.invoke("load-dashboard-data", options || {}),
+  loadDashboardAuditPage: (options) => ipcRenderer.invoke("load-dashboard-audit-page", options || {}),
   loadModuleData: (moduleName, options) => ipcRenderer.invoke("load-module-data", moduleName || "", options || {}),
   loadRecordsPage: (options) => ipcRenderer.invoke("load-records-page", options || {}),
   searchPatients: (query, options) => ipcRenderer.invoke("search-patients", query || "", options || {}),

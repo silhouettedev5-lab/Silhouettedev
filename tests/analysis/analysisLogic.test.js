@@ -177,17 +177,19 @@ test("analysis storage adapter uses electron loadData only", async () => {
   assert.deepEqual(calls, ["loadData"]);
 });
 
-test("React Analysis module renders required sections", () => {
+test("React Analysis module renders the shared period controls and one active analysis domain", () => {
   const html = renderToString(React.createElement(ReactAnalysisModule, {
     currentUser: { fullName: "Staff", role: "Staff" },
     initialData: { users: [], prList, inventory, orders, auditLog: [], drafts: [], companyProfile: { name: "Silhouette" } },
     appDate: new Date("2026-05-26T10:00:00.000Z")
   }));
   assert.match(html, /Analytics &amp; Reports/);
-  assert.match(html, /Payment Method Breakdown/);
-  assert.match(html, /Service Analytics/);
-  assert.match(html, /Referral Reporting Center/);
-  assert.match(html, /PR Agent Reporting/);
-  assert.match(html, /Hospital Reporting/);
-  assert.match(html, /Staff Analytics/);
+  assert.match(html, /Analysis period/);
+  assert.match(html, /Overview/);
+  assert.match(html, /Financial/);
+  assert.match(html, /Expenses/);
+  assert.match(html, /PR \/ Referral/);
+  assert.match(html, /Revenue Snapshot/);
+  assert.doesNotMatch(html, /Payment Method Breakdown/);
+  assert.doesNotMatch(html, /Referral Reporting Center/);
 });

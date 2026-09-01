@@ -880,11 +880,8 @@ function createStorage({ userDataPath, legacyFilePath }) {
     logPerf(`[PERF] storage.ensureInitialized completed: ${Date.now() - startedAt}ms`);
   }
 
-  function loadExpensesFromDb(d) {
-    if (!tableExists(d, 'expenses')) return loadExpensesJsonCollection();
-    const rows = d.prepare('SELECT * FROM expenses ORDER BY record_order').all();
-    if (!rows.length) return loadExpensesJsonCollection();
-    return rows.map((row) => ({
+  function mapExpenseRow(row) {
+    return {
       id: row.id,
       syncId: row.uuid,
       branchId: row.branch_id,
@@ -896,7 +893,14 @@ function createStorage({ userDataPath, legacyFilePath }) {
       note: row.note || '',
       createdBy: row.created_by,
       createdAt: row.created_at_source || row.created_at
-    }));
+    };
+  }
+
+  function loadExpensesFromDb(d) {
+    if (!tableExists(d, 'expenses')) return loadExpensesJsonCollection();
+    const rows = d.prepare('SELECT * FROM expenses ORDER BY record_order').all();
+    if (!rows.length) return loadExpensesJsonCollection();
+    return rows.map(mapExpenseRow);
   }
 
   function routeDateKey(value) {
@@ -1380,6 +1384,38 @@ function createStorage({ userDataPath, legacyFilePath }) {
         COALESCE(SUM(CASE WHEN julianday(date) >= julianday(?) AND julianday(date) < julianday(?) THEN amount ELSE 0 END), 0) AS monthly
       FROM expenses
     `).get(bounds.selectedDate, bounds.nextDate, bounds.monthStart, bounds.nextMonthStart);
+    // Selected day's expense line items, bounded the same way `orders` is in
+    // loadDashboardData - never the full expenses table - so the Dashboard's
+    // Expense Overview panel and its detail modal can render real rows
+    // without loading lifetime history into React.
+    const todaysExpenseRows = tableExists(d, 'expenses')
+      ? d.prepare(`
+        SELECT * FROM expenses
+        WHERE julianday(date) >= julianday(?) AND julianday(date) < julianday(?)
+        ORDER BY date DESC, record_order DESC
+      `).all(bounds.selectedDate, bounds.nextDate).map(mapExpenseRow)
+      : [];
+    // Selected day's five most recent audit entries ONLY - for the
+    // Dashboard's Alerts & Notifications preview card. This is intentionally
+    // LIMIT 5, not the full day: the initial dashboard load must not carry
+    // the day's whole audit history just to render five preview rows. The
+    // "View all" modal fetches the full selected-day list on demand, paged,
+    // through loadDashboardAuditPage below - not through this query. Uses
+    // julianday(timestamp, 'localtime') deliberately (matching orders' local-
+    // day bound), unlike loadAuditPage's startDate/endDate filter on the main
+    // Audit page, which compares against hardcoded UTC boundaries - that
+    // pre-existing mismatch is left untouched here since it's out of this
+    // change's scope, but the Dashboard's own preview must stay consistent
+    // with its own selected-day orders/expenses, not with that separate
+    // filter's bug.
+    const todaysAuditRows = tableExists(d, 'audit_logs')
+      ? d.prepare(`
+        SELECT * FROM audit_logs
+        WHERE julianday(timestamp, 'localtime') >= julianday(?) AND julianday(timestamp, 'localtime') < julianday(?)
+        ORDER BY timestamp DESC, id DESC
+        LIMIT 5
+      `).all(bounds.selectedDate, bounds.nextDate).map(mapAuditRow)
+      : [];
     const todaysRevenue = Number(day.revenue || 0);
     const todaysExpenses = Number(expenses.daily || 0);
     const monthlyExpenses = Number(expenses.monthly || 0);
@@ -1392,10 +1428,14 @@ function createStorage({ userDataPath, legacyFilePath }) {
         todaysOutstanding: Number(day.outstanding || 0),
         todaysOutstandingPatients: Number(day.outstanding_patients || 0),
         todaysExpenses,
+        todaysExpenseCount: todaysExpenseRows.length,
+        todaysLargestExpense: todaysExpenseRows.reduce((max, row) => Math.max(max, Number(row.amount || 0)), 0),
         todaysProfit: todaysRevenue - todaysExpenses,
         monthlyExpenses,
         monthlyProfit: Number(monthlyRevenue || 0) - monthlyExpenses
-      }
+      },
+      expenses: todaysExpenseRows,
+      auditPreview: todaysAuditRows
     };
   }
 
@@ -1404,7 +1444,7 @@ function createStorage({ userDataPath, legacyFilePath }) {
     ensureInitialized();
     if (!Database) {
       const legacyData = loadFromLegacyFile();
-      return { ...legacyData, auditLog: [] };
+      return { ...legacyData, auditLog: [], auditPreview: [] };
     }
 
     const d = openDb();
@@ -1415,12 +1455,14 @@ function createStorage({ userDataPath, legacyFilePath }) {
       WHERE julianday(date, 'localtime') >= julianday(?) AND julianday(date, 'localtime') < julianday(?)
       ORDER BY date DESC, time DESC, record_order DESC
     `).all(bounds.selectedDate, bounds.nextDate).map((row) => mapOrderRow(row, serviceStmt));
-    const dashboardSummary = loadDashboardSummary(d, bounds);
+    const { cards, expenses, auditPreview } = loadDashboardSummary(d, bounds);
 
-    logPerf(`[PERF] storage.loadDashboardData completed: ${Date.now() - startedAt}ms date=${bounds.selectedDate} detailOrders=${orders.length}`);
+    logPerf(`[PERF] storage.loadDashboardData completed: ${Date.now() - startedAt}ms date=${bounds.selectedDate} detailOrders=${orders.length} detailExpenses=${expenses.length} detailAudit=${auditPreview.length}`);
     return {
       orders,
-      dashboardSummary,
+      expenses,
+      auditPreview,
+      dashboardSummary: { cards },
       dashboardOnly: true,
       dashboardDate: bounds.selectedDate,
       dashboardMonthStart: bounds.monthStart
@@ -1434,7 +1476,60 @@ function createStorage({ userDataPath, legacyFilePath }) {
           resolve(loadDashboardData(options));
         } catch (err) {
           console.error('[STORAGE] Failed to load dashboard data:', err.message);
-          resolve({ orders: [], dashboardSummary: { cards: {} }, dashboardOnly: true });
+          resolve({ orders: [], expenses: [], auditPreview: [], dashboardSummary: { cards: {} }, dashboardOnly: true });
+        }
+      });
+    });
+  }
+
+  // On-demand, selected-day-scoped, database-side paginated audit query for
+  // the Dashboard's "View all" audit modal - separate from the 5-row preview
+  // loadDashboardData/loadDashboardSummary return. Never loads the day's
+  // full audit history into a single unbounded array; page/pageSize follow
+  // loadAuditPage's existing conventions (0-indexed page, pageSize capped at
+  // 100) and the date bound reuses monthBounds' local-day fields, matching
+  // the preview query above rather than loadAuditPage's UTC-bound filter.
+  function loadDashboardAuditPage(options = {}) {
+    const startedAt = Date.now();
+    ensureInitialized();
+    const page = Math.max(0, Number(options.page) || 0);
+    const pageSize = Math.min(100, Math.max(1, Number(options.pageSize) || 50));
+    if (!Database) return { auditLog: [], page, pageSize, total: 0, totalPages: 1 };
+
+    const d = openDb();
+    if (!tableExists(d, 'audit_logs')) return { auditLog: [], page, pageSize, total: 0, totalPages: 1 };
+    const bounds = monthBounds(options.date || new Date());
+
+    const total = Number(d.prepare(`
+      SELECT COUNT(*) AS count FROM audit_logs
+      WHERE julianday(timestamp, 'localtime') >= julianday(?) AND julianday(timestamp, 'localtime') < julianday(?)
+    `).get(bounds.selectedDate, bounds.nextDate).count || 0);
+    const offset = page * pageSize;
+    const auditLog = d.prepare(`
+      SELECT * FROM audit_logs
+      WHERE julianday(timestamp, 'localtime') >= julianday(?) AND julianday(timestamp, 'localtime') < julianday(?)
+      ORDER BY timestamp DESC, id DESC
+      LIMIT ? OFFSET ?
+    `).all(bounds.selectedDate, bounds.nextDate, pageSize, offset).map(mapAuditRow);
+
+    logPerf(`[PERF] storage.loadDashboardAuditPage completed: ${Date.now() - startedAt}ms date=${bounds.selectedDate} page=${page} pageSize=${pageSize} rows=${auditLog.length} total=${total}`);
+    return {
+      auditLog,
+      page,
+      pageSize,
+      total,
+      totalPages: Math.max(1, Math.ceil(total / pageSize))
+    };
+  }
+
+  function loadDashboardAuditPageAsync(options = {}) {
+    return new Promise((resolve) => {
+      setImmediate(() => {
+        try {
+          resolve(loadDashboardAuditPage(options));
+        } catch (err) {
+          console.error('[STORAGE] Failed to load dashboard audit page:', err.message);
+          resolve({ auditLog: [], page: 0, pageSize: 50, total: 0, totalPages: 1 });
         }
       });
     });
@@ -4683,6 +4778,8 @@ function createStorage({ userDataPath, legacyFilePath }) {
     loadAuditPageAsync,
     loadDashboardData,
     loadDashboardDataAsync,
+    loadDashboardAuditPage,
+    loadDashboardAuditPageAsync,
     loadModuleData,
     loadModuleDataAsync,
     mutateClinicalServices,

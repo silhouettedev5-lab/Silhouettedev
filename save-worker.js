@@ -116,6 +116,14 @@ process.on("message", async (message) => {
       if (process.send) process.send({ type: "load-result", id: message.id, data: data || {} });
       return;
     }
+    if (message.type === "load-dashboard-audit-page") {
+      const startedAt = Date.now();
+      logWorkerPerf("loadDashboardAuditPage started", `id=${message.id}`);
+      const data = typeof store.loadDashboardAuditPageAsync === "function" ? await store.loadDashboardAuditPageAsync(message.options || {}) : store.loadDashboardAuditPage(message.options || {});
+      logWorkerPerf("loadDashboardAuditPage completed", `id=${message.id} duration=${Date.now() - startedAt}ms rows=${Array.isArray(data.auditLog) ? data.auditLog.length : 0} total=${data.total || 0}`);
+      if (process.send) process.send({ type: "load-result", id: message.id, data: data || {} });
+      return;
+    }
     if (message.type === "load-module-data") {
       const startedAt = Date.now();
       logWorkerPerf("loadModuleData started", `id=${message.id} module=${message.moduleName || ""}`);

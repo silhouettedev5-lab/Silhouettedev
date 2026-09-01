@@ -2,7 +2,7 @@
 
 const React = require("react");
 const ReactDOM = require("react-dom");
-const { Trash2 } = require("lucide-react");
+const { Trash2, Users, Wallet, HandCoins, Building2, Stethoscope, Waves, Activity, RotateCw } = require("lucide-react");
 const {
   BillingSuccessPopup,
   DuplicateWarning,
@@ -20,7 +20,6 @@ const {
   setVipOverride
 } = require("../billing/billingLogic");
 const { AssemblyLoader } = require("../shared/CardComponents");
-const { ResponsiveTableContainer } = require("../shared/ResponsiveTableContainer");
 const { buildReceiptHTML } = require("../billing/receiptTemplate");
 const { getCachedCompanyLogo, loadCompanyLogo: loadCachedCompanyLogo } = require("../shared/companyLogoCache");
 const { CLINICAL_COMMISSION_TYPES, CLINICAL_REFERRAL_SOURCES } = require("./clinicalConfig");
@@ -104,11 +103,14 @@ function printReportHtml(html) {
   printWindow.print();
 }
 
-function Card({ label, value, subtext }) {
-  return h("div", { className: "module-stat-card" },
-    h("div", { className: "module-stat-label" }, label),
+function Card({ label, value, subtext, icon, tone = "blue" }) {
+  return h("div", { className: `module-stat-card sil-ui-clinical-kpi tone-${tone}` },
+    h("div", { className: "sil-ui-clinical-kpi-top" },
+      icon ? h("span", { className: "sil-ui-clinical-kpi-icon" }, h(icon, { size: 15, "aria-hidden": "true" })) : null,
+      h("span", { className: "module-stat-label" }, label)
+    ),
     h("div", { className: "module-stat-value" }, value),
-    subtext ? h("div", { className: "module-stat-subtext" }, subtext) : null
+    h("div", { className: "module-stat-subtext" }, subtext || " ")
   );
 }
 
@@ -141,11 +143,11 @@ function SpecialistFormModal({ onSave, onClose }) {
     onClose();
   }
 
-  return renderPortal(h("div", { className: "modal-overlay react-fullscreen-modal clinical-config-overlay", onClick: onClose },
-    h("form", { className: "modal-content module-modal clinical-config-modal", onClick: (event) => event.stopPropagation(), onSubmit: submit },
+  return renderPortal(h("div", { className: "modal-overlay react-fullscreen-modal clinical-config-overlay sil-ui-modal-overlay", onClick: onClose },
+    h("form", { className: "modal-content module-modal dashboard-stat-modal clinical-config-modal", onClick: (event) => event.stopPropagation(), onSubmit: submit },
       h("div", { className: "dashboard-modal-header" },
         h("div", null, h("h3", null, "Add Specialist"), h("p", { className: "module-muted" }, "Create a specialist with independent services, billing, analytics, and reports.")),
-        h("button", { type: "button", className: "react-secondary-button", onClick: onClose }, "Close")
+        h("button", { type: "button", className: "sil-ui-modal-close", onClick: onClose, "aria-label": "Close" }, "×")
       ),
       error ? h("div", { className: "module-error" }, error) : null,
       h("div", { className: "module-form-grid" },
@@ -203,11 +205,11 @@ function SpecialistManagement({ data, specialists, onOpen, onCommit }) {
           key: specialist.id,
           className: "module-stat-card clinical-specialist-card"
         },
-          h("div", { className: "module-stat-label" }, specialist.status || "Active"),
+          h("span", { className: `clinical-specialist-status ${(specialist.status || "Active").toLowerCase() === "active" ? "active" : "inactive"}` }, specialist.status || "Active"),
           h("div", { className: "module-stat-value" }, specialist.name),
           h("div", { className: "module-stat-subtext" }, `${(specialist.services || []).length} services configured`),
           h("div", { className: "module-actions clinical-specialist-actions" },
-            h("button", { type: "button", className: "react-primary-button", onClick: () => onOpen(specialist.id) }, "Open"),
+            h("button", { type: "button", className: "react-primary-button", onClick: () => onOpen(specialist.id) }, "Open Workspace"),
             h("button", { type: "button", className: "react-secondary-button danger", onClick: () => deleteSpecialist(specialist) }, "Delete")
           )
         ))
@@ -230,7 +232,7 @@ function ClinicalPatientDetailsStep({ billingData, currentUser, specialist, onCh
       h("div", { className: "billing-form-grid" },
         h("label", { className: "billing-field" }, h("span", { className: "billing-field-top" }, h("span", null, "Patient Name *")), h("span", { className: "billing-input-shell" }, h("input", { type: "text", placeholder: "Enter patient full name", value: billingData.patientName, onChange: (event) => onChange({ patientName: event.target.value, pid: event.target.value && !billingData.pid ? generatePID() : billingData.pid }) })) ),
         h("label", { className: "billing-field" }, h("span", { className: "billing-field-top" }, h("span", null, "Contact Number *")), h("span", { className: "billing-input-shell" }, h("input", { type: "tel", placeholder: "Enter contact number", value: billingData.contact, onChange: (event) => onChange({ contact: event.target.value }) })) ),
-        h("label", { className: "billing-field" }, h("span", { className: "billing-field-top" }, h("span", null, "Patient ID (Auto-generated)"), h("button", { type: "button", className: "billing-inline-icon-button", onClick: () => onChange({ pid: generatePID() }), "aria-label": "Refresh patient ID" }, "Refresh")), h("span", { className: "billing-input-shell" }, h("input", { type: "text", value: billingData.pid || "", readOnly: true })) ),
+        h("label", { className: "billing-field" }, h("span", { className: "billing-field-top" }, h("span", null, "Patient ID (Auto-generated)"), h("button", { type: "button", className: "billing-inline-icon-button", onClick: () => onChange({ pid: generatePID() }), "aria-label": "Refresh patient ID" }, h(RotateCw, { size: 11, "aria-hidden": "true" }))), h("span", { className: "billing-input-shell" }, h("input", { type: "text", value: billingData.pid || "", readOnly: true })) ),
         h("label", { className: "billing-field" }, h("span", { className: "billing-field-top" }, h("span", null, "Staff Name *")), h("span", { className: "billing-input-shell" }, h("input", { type: "text", value: currentUser ? currentUser.fullName : billingData.staffName, readOnly: true })) )
       ),
       h("section", { className: "billing-payment-section" },
@@ -277,8 +279,8 @@ function ClinicalCommissionPreview({ specialist, billingData }) {
 
 function DeleteClinicalBillingModal({ record, onCancel, onConfirm }) {
   if (!record) return null;
-  return renderPortal(h("div", { className: "modal-overlay react-fullscreen-modal record-delete-overlay clinical-delete-overlay", onClick: onCancel },
-    h("div", { className: "modal-content record-delete-card clinical-delete-card", onClick: (event) => event.stopPropagation() },
+  return renderPortal(h("div", { className: "modal-overlay react-fullscreen-modal record-delete-overlay clinical-delete-overlay sil-ui-modal-overlay", onClick: onCancel },
+    h("div", { className: "modal-content dashboard-stat-modal record-delete-card clinical-delete-card", onClick: (event) => event.stopPropagation() },
       h("div", { className: "record-delete-icon" }, "!"),
       h("div", { className: "dashboard-modal-header record-delete-header" },
         h("div", null,
@@ -390,8 +392,8 @@ function ClinicalRecordDetailModal({ record, companyProfile, inventory, currentU
   if (!record) return null;
   const view = buildClinicalRecordView(record);
   const canDelete = canDeleteClinicalBillingRecord(currentUser);
-  return renderPortal(h("div", { className: "modal-overlay react-fullscreen-modal records-detail-overlay clinical-record-detail-overlay", onClick: onClose },
-    h("div", { className: "modal-content records-detail-modal records-detail-card", onClick: (event) => event.stopPropagation() },
+  return renderPortal(h("div", { className: "modal-overlay react-fullscreen-modal records-detail-overlay clinical-record-detail-overlay sil-ui-modal-overlay", onClick: onClose },
+    h("div", { className: "modal-content dashboard-stat-modal records-detail-modal records-detail-card", onClick: (event) => event.stopPropagation() },
       h("div", { className: "records-modal-header dashboard-modal-header" },
         h("h3", null, `Record Details: ${view.pid}`),
         h("div", { className: "records-actions" },
@@ -471,8 +473,8 @@ function ClinicalReceiptPreviewModal({ order, companyProfile, inventory, electro
     return () => { active = false; };
   }, [order, profile.logo, electronAPI]);
   if (!order) return null;
-  return renderPortal(h("div", { className: "modal-overlay react-fullscreen-modal receipt-preview-overlay clinical-receipt-preview-overlay", onClick: onClose },
-    h("div", { className: "modal-content receipt-preview-modal records-detail-card", onClick: (event) => event.stopPropagation() },
+  return renderPortal(h("div", { className: "modal-overlay react-fullscreen-modal receipt-preview-overlay clinical-receipt-preview-overlay sil-ui-modal-overlay", onClick: onClose },
+    h("div", { className: "modal-content dashboard-stat-modal receipt-preview-modal records-detail-card", onClick: (event) => event.stopPropagation() },
       h("div", { className: "records-modal-header dashboard-modal-header" },
         h("h3", null, "Receipt Preview"),
         h("button", { type: "button", className: "react-secondary-button", onClick: (event) => { event.preventDefault(); event.stopPropagation(); onClose(); } }, "Close")
@@ -601,7 +603,7 @@ function ClinicalBilling({ data, specialist, currentUser, electronAPI, onCommit 
     clearWorkflowState(specialist.id);
   }
 
-  return h("section", { className: "react-billing clinical-billing" },
+  return h("section", { className: "react-billing sil-ui-billing clinical-billing" },
     h("div", { className: "billing-workspace" },
       h("div", { className: "module-header-row" },
         h("div", null, h("h3", null, `${specialist.name} Billing`), h("p", { className: "module-muted" }, "Clinical Services records are stored separately from normal patient billing.")),
@@ -620,9 +622,9 @@ function ClinicalBilling({ data, specialist, currentUser, electronAPI, onCommit 
       h(DuplicateWarning, { warning: duplicateWarning, onConfirm: () => { setDuplicateOverrideConfirmed(true); setDuplicateWarning(null); submitBilling(true); }, onCancel: () => setDuplicateWarning(null) }),
       h(ReceiptPreview, { order: receiptOrder, companyProfile: data.companyProfile, inventory: specialist.services || [], electronAPI, onPrint: printReceiptAndFinish, onCancel: finishCompletedBilling }),
       h(BillingSuccessPopup, { visible: successVisible }),
-      draftModalOpen ? h("div", { className: "modal-overlay react-fullscreen-modal", onClick: () => setDraftModalOpen(false) },
-        h("div", { className: "modal-content draft-load-card", onClick: (event) => event.stopPropagation() },
-          h("div", { className: "dashboard-modal-header" }, h("div", null, h("h3", null, "Clinical Drafts"), h("p", { className: "module-muted" }, specialist.name)), h("button", { type: "button", className: "react-secondary-button", onClick: () => setDraftModalOpen(false) }, "Close")),
+      draftModalOpen ? h("div", { className: "modal-overlay react-fullscreen-modal sil-ui-modal-overlay", onClick: () => setDraftModalOpen(false) },
+        h("div", { className: "modal-content dashboard-stat-modal draft-load-card", onClick: (event) => event.stopPropagation() },
+          h("div", { className: "dashboard-modal-header" }, h("div", null, h("h3", null, "Clinical Drafts"), h("p", { className: "module-muted" }, specialist.name)), h("button", { type: "button", className: "sil-ui-modal-close", onClick: () => setDraftModalOpen(false), "aria-label": "Close" }, "×")),
           drafts.length === 0 ? h("div", { className: "module-empty" }, "No saved drafts.") : h("div", { className: "draft-load-list" }, drafts.map((draft) => h("article", { key: `${draft.specialistId}-${draft.pid}` },
             h("div", null, h("strong", null, draft.patientName || "Unnamed Patient"), h("span", null, `${draft.pid || "No PID"} | Step ${draft.billingStep || 1}`)),
             h("div", { className: "module-actions" }, h("button", { type: "button", className: "react-primary-button", onClick: () => continueDraft(draft) }, "Continue"), h("button", { type: "button", className: "react-secondary-button danger", onClick: () => deleteDraft(draft) }, "Delete"))
@@ -638,14 +640,14 @@ function SpecialistDashboard({ specialist, records }) {
   const analytics = React.useMemo(() => buildClinicalAnalytics(records), [records]);
   return h(React.Fragment, null,
     h("div", { className: "module-stat-grid" },
-      h(Card, { label: "Today's Patients", value: String(analytics.todaysPatients) }),
-      h(Card, { label: "Today's Revenue", value: formatCurrency(analytics.todaysRevenue) }),
-      h(Card, { label: "Today's Commission", value: formatCurrency(analytics.todaysCommission) }),
-      h(Card, { label: "Today's Company Profit", value: formatCurrency(analytics.todaysCompanyProfit) }),
-      h(Card, { label: "Monthly Patients", value: String(analytics.monthlyPatients) }),
-      h(Card, { label: "Monthly Revenue", value: formatCurrency(analytics.monthlyRevenue) }),
-      h(Card, { label: "Monthly Commission", value: formatCurrency(analytics.monthlyCommission) }),
-      h(Card, { label: "Monthly Company Profit", value: formatCurrency(analytics.monthlyCompanyProfit) })
+      h(Card, { label: "Today's Patients", value: String(analytics.todaysPatients), icon: Users, tone: "blue", subtext: `${analytics.monthlyPatients} this month` }),
+      h(Card, { label: "Today's Revenue", value: formatCurrency(analytics.todaysRevenue), icon: Wallet, tone: "blue", subtext: `${analytics.todaysPatients} patient(s) billed` }),
+      h(Card, { label: "Today's Commission", value: formatCurrency(analytics.todaysCommission), icon: HandCoins, tone: "purple", subtext: "Doctor share, today" }),
+      h(Card, { label: "Today's Company Profit", value: formatCurrency(analytics.todaysCompanyProfit), icon: Building2, tone: "green", subtext: "Company share, today" }),
+      h(Card, { label: "Monthly Patients", value: String(analytics.monthlyPatients), icon: Users, tone: "blue", subtext: `${analytics.todaysPatients} today` }),
+      h(Card, { label: "Monthly Revenue", value: formatCurrency(analytics.monthlyRevenue), icon: Wallet, tone: "blue", subtext: `${formatCurrency(analytics.todaysRevenue)} today` }),
+      h(Card, { label: "Monthly Commission", value: formatCurrency(analytics.monthlyCommission), icon: HandCoins, tone: "purple", subtext: "Doctor share this month" }),
+      h(Card, { label: "Monthly Company Profit", value: formatCurrency(analytics.monthlyCompanyProfit), icon: Building2, tone: "green", subtext: "Company share this month" })
     ),
     h("div", { className: "analysis-chart-grid" },
       h(ClinicalChart, { title: "Revenue Trend", rows: analytics.revenueTrend }),
@@ -662,13 +664,13 @@ function ClinicalAnalytics({ records }) {
   return h("section", { className: "module-panel" },
     h("div", { className: "module-header-row" }, h("div", null, h("h3", null, "Analytics"), h("p", { className: "module-muted" }, "All figures calculate from live clinical records only."))),
     h("div", { className: "module-stat-grid" },
-      h(Card, { label: "Today's Revenue", value: formatCurrency(analytics.todaysRevenue) }),
-      h(Card, { label: "Monthly Revenue", value: formatCurrency(analytics.monthlyRevenue) }),
-      h(Card, { label: "Doctor Commission", value: formatCurrency(analytics.monthlyCommission) }),
-      h(Card, { label: "Company Profit", value: formatCurrency(analytics.monthlyCompanyProfit) }),
-      h(Card, { label: "Consultation Count", value: String(analytics.consultationCount) }),
-      h(Card, { label: "Echo Count", value: String(analytics.echoCount) }),
-      h(Card, { label: "ECG Count", value: String(analytics.ecgCount) })
+      h(Card, { label: "Today's Revenue", value: formatCurrency(analytics.todaysRevenue), icon: Wallet, tone: "blue", subtext: "Selected specialist, today" }),
+      h(Card, { label: "Monthly Revenue", value: formatCurrency(analytics.monthlyRevenue), icon: Wallet, tone: "blue", subtext: "Selected specialist, this month" }),
+      h(Card, { label: "Doctor Commission", value: formatCurrency(analytics.monthlyCommission), icon: HandCoins, tone: "purple", subtext: "Monthly doctor share" }),
+      h(Card, { label: "Company Profit", value: formatCurrency(analytics.monthlyCompanyProfit), icon: Building2, tone: "green", subtext: "Monthly company share" }),
+      h(Card, { label: "Consultation Count", value: String(analytics.consultationCount), icon: Stethoscope, tone: "cyan", subtext: "Monthly consultations" }),
+      h(Card, { label: "Echo Count", value: String(analytics.echoCount), icon: Waves, tone: "cyan", subtext: "Monthly echo scans" }),
+      h(Card, { label: "ECG Count", value: String(analytics.ecgCount), icon: Activity, tone: "cyan", subtext: "Monthly ECG tests" })
     ),
     h("div", { className: "analysis-chart-grid" },
       h(ClinicalChart, { title: "Payment Method Summary", rows: analytics.paymentSummary.map((row) => ({ ...row, display: formatCurrency(row.value) })) }),
@@ -720,7 +722,7 @@ function ClinicalReports({ records, specialist, companyProfile, currentUser, onD
       h("div", null, h("h3", null, "Reports"), h("p", { className: "module-muted" }, "Daily, monthly, and date range clinical reports.")),
       h("div", { className: "module-actions" }, h("button", { type: "button", className: "react-secondary-button", onClick: () => printRows(reportRows) }, "Print"), h("button", { type: "button", className: "react-secondary-button", onClick: () => exportRows(reportRows) }, "Export to Excel"))
     ),
-    h("div", { className: "module-filter-grid" },
+    h("div", { className: "module-filter-grid clinical-reports-toolbar" },
       h("label", null, "Search", h("input", { type: "search", value: filters.search, onChange: (event) => setFilters({ ...filters, search: event.target.value }), placeholder: "Patient, service, receipt..." })),
       h("label", null, "Month", h("select", { value: filters.month, onChange: (event) => setFilters({ ...filters, month: event.target.value }) },
         h("option", { value: "all" }, "All Months"),
@@ -733,12 +735,19 @@ function ClinicalReports({ records, specialist, companyProfile, currentUser, onD
       h("label", null, "Start Date", h("input", { type: "date", value: filters.startDate, onChange: (event) => setFilters({ ...filters, startDate: event.target.value }) })),
       h("label", null, "End Date", h("input", { type: "date", value: filters.endDate, onChange: (event) => setFilters({ ...filters, endDate: event.target.value }) }))
     ),
-    h(ResponsiveTableContainer, { label: `${specialist.name} clinical reports table` },
-      h("table", { className: "module-table" },
+    h("div", { className: "clinical-reports-table-scroll", role: "region", "aria-label": `${specialist.name} clinical reports table`, tabIndex: 0 },
+      h("table", { className: "module-table clinical-reports-table" },
         h("thead", null, h("tr", null,
-          [...["Patient Name", "Service", "Date", "Payment Method", "Referral Source", "Service Price", "Doctor Commission", "Company Profit", "Staff Who Registered Patient", "Receipt Number"], ...(canDelete ? ["Actions"] : [])].map((header) => h("th", { key: header }, header))
+          [...["#", "Patient Name", "Service", "Date", "Payment Method", "Referral Source", "Service Price", "Doctor Commission", "Company Profit", "Staff Who Registered Patient", "Receipt Number"], ...(canDelete ? ["Actions"] : [])].map((header) => h("th", {
+            key: header,
+            className: [
+              header === "#" ? "sil-ui-row-number-cell sil-ui-sticky-col-num" : "",
+              header === "Patient Name" ? "sil-ui-sticky-col-name" : "",
+              ["Service Price", "Doctor Commission", "Company Profit"].includes(header) ? "sil-ui-numeric-cell" : ""
+            ].filter(Boolean).join(" ") || undefined
+          }, header))
         )),
-        h("tbody", null, paged.rows.length === 0 ? h("tr", null, h("td", { colSpan: canDelete ? 11 : 10 }, "No clinical records found.")) : paged.rows.map((row) => h("tr", {
+        h("tbody", null, paged.rows.length === 0 ? h("tr", null, h("td", { colSpan: canDelete ? 12 : 11 }, "No clinical records found.")) : paged.rows.map((row, index) => h("tr", {
           key: row.id,
           className: "clinical-report-selectable-row",
           role: "button",
@@ -751,14 +760,15 @@ function ClinicalReports({ records, specialist, companyProfile, currentUser, onD
             }
           }
         },
-          h("td", null, h("strong", null, row.patientName)),
+          h("td", { className: "sil-ui-row-number-cell sil-ui-sticky-col-num" }, ((paged.page - 1) * REPORT_PAGE_SIZE) + index + 1),
+          h("td", { className: "sil-ui-sticky-col-name" }, h("strong", null, row.patientName)),
           h("td", null, row.service),
           h("td", null, row.date),
           h("td", null, row.paymentMethod),
           h("td", null, row.referralSource),
-          h("td", null, formatCurrency(row.servicePrice)),
-          h("td", null, formatCurrency(row.doctorCommission)),
-          h("td", null, formatCurrency(row.companyProfit)),
+          h("td", { className: "sil-ui-numeric-cell" }, formatCurrency(row.servicePrice)),
+          h("td", { className: "sil-ui-numeric-cell" }, formatCurrency(row.doctorCommission)),
+          h("td", { className: "sil-ui-numeric-cell" }, formatCurrency(row.companyProfit)),
           h("td", null, row.staffName),
           h("td", null, row.receiptNumber),
           canDelete ? h("td", null, row.lineIndex === 0 ? h("button", {
@@ -856,11 +866,11 @@ function ServiceFormModal({ service, onSave, onClose }) {
     onClose();
   }
 
-  return renderPortal(h("div", { className: "modal-overlay react-fullscreen-modal clinical-config-overlay", onClick: onClose },
-    h("form", { className: "modal-content module-modal clinical-config-modal", onClick: (event) => event.stopPropagation(), onSubmit: submit },
+  return renderPortal(h("div", { className: "modal-overlay react-fullscreen-modal clinical-config-overlay sil-ui-modal-overlay", onClick: onClose },
+    h("form", { className: "modal-content module-modal dashboard-stat-modal clinical-config-modal", onClick: (event) => event.stopPropagation(), onSubmit: submit },
       h("div", { className: "dashboard-modal-header" },
         h("div", null, h("h3", null, editing ? "Edit Service" : "Add Service"), h("p", { className: "module-muted" }, "Configure price and commission for this specialist's service.")),
-        h("button", { type: "button", className: "react-secondary-button", onClick: onClose }, "Close")
+        h("button", { type: "button", className: "sil-ui-modal-close", onClick: onClose, "aria-label": "Close" }, "×")
       ),
       error ? h("div", { className: "module-error" }, error) : null,
       h("div", { className: "module-form-grid" },
@@ -947,17 +957,18 @@ function SpecialistServicesManager({ data, specialist, onCommit }) {
       )),
       h("label", null, "Save", h("button", { type: "submit", className: "react-secondary-button" }, "Save Specialist"))
     ),
-    h(ResponsiveTableContainer, { label: `${specialist.name} services table` },
-      h("table", { className: "module-table" },
-        h("thead", null, h("tr", null, h("th", null, "Service"), h("th", null, "Category"), h("th", null, "Default Price"), h("th", null, "Commission"), h("th", null, "Actions"))),
-        h("tbody", null, services.length === 0 ? h("tr", null, h("td", { colSpan: 5 }, "No services configured.")) : services.map((service) => {
+    h("div", { className: "clinical-services-table-scroll", role: "region", "aria-label": `${specialist.name} services table`, tabIndex: 0 },
+      h("table", { className: "module-table clinical-services-table" },
+        h("thead", null, h("tr", null, h("th", { className: "sil-ui-row-number-cell" }, "#"), h("th", null, "Service"), h("th", null, "Category"), h("th", null, "Default Price"), h("th", null, "Commission"), h("th", null, "Actions"))),
+        h("tbody", null, services.length === 0 ? h("tr", null, h("td", { colSpan: 6 }, "No services configured.")) : services.map((service, index) => {
           const commissionRule = (specialist.commissionRules || {})[service.id] || {};
           const editableService = { ...service, commissionRule };
           return h("tr", { key: service.id },
+            h("td", { className: "sil-ui-row-number-cell" }, index + 1),
             h("td", null, h("strong", null, service.name)),
             h("td", null, service.category || "Clinical Services"),
-            h("td", null, formatCurrency(service.price || 0)),
-            h("td", null, commissionRuleSummary(commissionRule)),
+            h("td", { className: "sil-ui-numeric-cell" }, formatCurrency(service.price || 0)),
+            h("td", { className: "clinical-commission-cell" }, commissionRuleSummary(commissionRule)),
             h("td", null, h("div", { className: "module-actions" },
               h("button", { type: "button", className: "react-secondary-button", onClick: () => setServiceModal({ service: editableService }) }, "Edit"),
               h("button", { type: "button", className: "react-secondary-button danger", onClick: () => deleteService(service) }, "Delete")
@@ -1023,8 +1034,11 @@ function SpecialistWorkspace({ data, specialistId, currentUser, electronAPI, onB
   if (!specialist) return h("section", { className: "react-placeholder-view" }, h("h2", null, "Clinical Services"), h("p", null, "Specialist configuration was not found."));
   return h("section", { className: "react-module clinical-services-module" },
     h("div", { className: "module-title-row" },
-      h("div", null, h("h2", null, specialist.name), h("p", { className: "module-muted" }, `${specialist.status || "Active"} | Independent clinical records: ${records.length}`)),
-      h("div", { className: "module-actions" }, h("button", { type: "button", className: "react-secondary-button", onClick: onBack }, "Specialists"))
+      h("div", null,
+        h("button", { type: "button", className: "clinical-back-link", onClick: onBack }, "← Back to Clinical Services"),
+        h("h2", null, specialist.name),
+        h("p", { className: "module-muted" }, `${specialist.status || "Active"} · Independent clinical records: ${records.length}`)
+      )
     ),
     deleteError ? h("div", { className: "module-error" }, deleteError) : null,
     h("div", { className: "module-tabs" },

@@ -32,12 +32,12 @@ function filterDrafts(drafts, query, sortBy) {
   return sortDrafts(filtered, sortBy);
 }
 
-function DraftCard({ draft, onContinue, onDelete }) {
+function DraftCard({ draft, index, onContinue, onDelete }) {
   const services = (draft.selectedServices || []).map((service) => service.name || String(service)).filter(Boolean);
   return h("article", { className: "draft-card" },
     h("div", { className: "draft-card-top" },
       h("div", null,
-        h("span", { className: "draft-eyebrow" }, `Step ${draft.billingStep || 1}`),
+        h("span", { className: "draft-eyebrow" }, `#${index + 1} · Step ${draft.billingStep || 1}`),
         h("h3", null, draft.patientName || "Unnamed Draft")
       ),
       h("strong", null, formatCurrency(draft.total || 0))
@@ -129,7 +129,7 @@ function ReactDraftsModule({ currentUser, electronAPI, initialData, onNavigate }
     h("div", { className: "module-title-row" },
       h("div", null,
         h("h2", null, "Drafts"),
-        h("p", { className: "module-muted" }, "Recover saved billing work without changing completed records.")
+        h("p", { className: "module-muted" }, "Resume or manage unfinished billing records.")
       ),
       h("div", { className: "module-actions" },
         refreshing ? h("span", { className: "module-muted", role: "status" }, "Updating...") : null,
@@ -148,10 +148,11 @@ function ReactDraftsModule({ currentUser, electronAPI, initialData, onNavigate }
       )
     ),
     drafts.length === 0
-      ? h("div", { className: "module-empty" }, "No saved drafts found.")
-      : h("div", { className: "draft-grid" }, drafts.map((draft) => h(DraftCard, {
+      ? h("div", { className: "module-empty draft-empty-state" }, h("strong", null, "No drafts found"), h("span", null, "Unfinished billing records will appear here."))
+      : h("div", { className: "draft-grid" }, drafts.map((draft, index) => h(DraftCard, {
         key: `${draft.pid}-${draft.lastSaved}`,
         draft,
+        index,
         onContinue: continueDraft,
         onDelete: deleteDraft
       })))

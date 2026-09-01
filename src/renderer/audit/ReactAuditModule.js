@@ -2,6 +2,7 @@
 
 const React = require("react");
 const ReactDOM = require("react-dom");
+const { FileText, Users, Tag } = require("lucide-react");
 const {
   buildAuditViewModel,
   calculateAuditStats,
@@ -9,10 +10,21 @@ const {
 } = require("./auditLogic");
 const { loadAuditPage } = require("./storageClient");
 const { AssemblyLoader } = require("../shared/CardComponents");
-const { ResponsiveTableContainer } = require("../shared/ResponsiveTableContainer");
+const { DataTablePagination } = require("../shared/DataTablePagination");
 
 const h = React.createElement;
 const PAGE_SIZE = 10;
+
+function StatCard({ label, value, icon, tone = "blue" }) {
+  return h("div", { className: `module-stat-card sil-ui-audit-kpi tone-${tone}` },
+    h("div", { className: "sil-ui-audit-kpi-top" },
+      icon ? h("span", { className: "sil-ui-audit-kpi-icon" }, h(icon, { size: 15, "aria-hidden": "true" })) : null,
+      h("span", { className: "module-stat-label" }, label)
+    ),
+    h("div", { className: "module-stat-value" }, value),
+    h("div", { className: "module-stat-subtext" }, " ")
+  );
+}
 
 function renderPortal(node) {
   if (typeof document !== "undefined" && document.body) return ReactDOM.createPortal(node, document.body);
@@ -115,9 +127,12 @@ function ReactAuditModule({ currentUser, electronAPI, initialData }) {
     setPage(0);
   }
 
-  return h("section", { className: "react-module" },
+  return h("section", { className: "react-module audit-module" },
     h("div", { className: "module-title-row" },
-      h("h2", null, "Application History Log"),
+      h("div", null,
+        h("h2", null, "Application History Log"),
+        h("p", { className: "module-muted" }, "Read-only record of significant changes made within the application.")
+      ),
       h("div", { className: "module-actions" },
         refreshing ? h("span", { className: "module-muted", role: "status" }, "Updating...") : null,
         h("button", { type: "button", className: "react-secondary-button", onClick: load, disabled: refreshing }, "Refresh")
@@ -125,26 +140,27 @@ function ReactAuditModule({ currentUser, electronAPI, initialData }) {
     ),
     error ? h("div", { className: "module-error" }, error) : null,
     h("div", { className: "module-stat-grid" },
-      h("div", { className: "module-stat-card" }, h("div", { className: "module-stat-label" }, "Audit Records"), h("div", { className: "module-stat-value" }, String(stats.totalLogs))),
-      h("div", { className: "module-stat-card" }, h("div", { className: "module-stat-label" }, "Users"), h("div", { className: "module-stat-value" }, String(stats.uniqueUsers))),
-      h("div", { className: "module-stat-card" }, h("div", { className: "module-stat-label" }, "Actions"), h("div", { className: "module-stat-value" }, String(stats.uniqueActions)))
+      h(StatCard, { label: "Audit Records", value: String(stats.totalLogs), icon: FileText, tone: "blue" }),
+      h(StatCard, { label: "Users", value: String(stats.uniqueUsers), icon: Users, tone: "purple" }),
+      h(StatCard, { label: "Actions", value: String(stats.uniqueActions), icon: Tag, tone: "cyan" })
     ),
-    h("section", { className: "module-panel" },
-      h("p", { className: "module-muted" }, "This log shows all significant changes made within the application. It is read-only."),
+    h("section", { className: "module-panel sil-ui-audit-toolbar" },
       h("div", { className: "module-filter-grid" },
-        h("label", null, "Search by User or Action", h("input", { value: filters.searchQuery, onChange: (event) => patchFilters({ searchQuery: event.target.value }), placeholder: "e.g., John Doe or CREATE_BILLING" })),
+        h("label", { className: "sil-ui-audit-search-field" }, "Search by User or Action", h("input", { value: filters.searchQuery, onChange: (event) => patchFilters({ searchQuery: event.target.value }), placeholder: "e.g., John Doe or CREATE_BILLING" })),
         h("label", null, "Filter by User", h("select", { value: filters.user, onChange: (event) => patchFilters({ user: event.target.value }) }, h("option", { value: "" }, "All Users"), stats.users.map((item) => h("option", { key: item, value: item }, item)))),
         h("label", null, "Filter by Action", h("select", { value: filters.action, onChange: (event) => patchFilters({ action: event.target.value }) }, h("option", { value: "" }, "All Actions"), stats.actions.map((item) => h("option", { key: item, value: item }, item.replace(/_/g, " "))))),
         h("label", null, "Start Date", h("input", { type: "date", value: filters.startDate, onChange: (event) => patchFilters({ startDate: event.target.value }) })),
         h("label", null, "End Date", h("input", { type: "date", value: filters.endDate, onChange: (event) => patchFilters({ endDate: event.target.value }) })),
-        h("button", { type: "button", className: "react-secondary-button", onClick: () => patchFilters({ searchQuery: "", user: "", action: "", startDate: "", endDate: "" }) }, "Clear Filters")
-      ),
-      pageData.items.length === 0 ? h("div", { className: "module-empty" }, "No history records found.") :
-        h(ResponsiveTableContainer, { label: "Audit log table" }, h("table", { className: "module-table" },
+        h("button", { type: "button", className: "react-secondary-button", onClick: () => patchFilters({ searchQuery: "", user: "", action: "", startDate: "", endDate: "" }) }, "Reset")
+      )
+    ),
+    h("section", { className: "module-panel sil-ui-audit-table-card" },
+      pageData.items.length === 0 ? h("div", { className: "module-empty sil-ui-audit-empty" }, "No history records found.") :
+        h("div", { className: "sil-ui-audit-table-scroll", role: "region", "aria-label": "Audit log table", tabIndex: 0 }, h("table", { className: "module-table" },
           h("thead", null, h("tr", null, h("th", null, "Timestamp"), h("th", null, "User"), h("th", null, "Role"), h("th", null, "Action"), h("th", null, "Details"))),
           h("tbody", null, pageData.items.map((log) => {
             const view = buildAuditViewModel(log);
-            return h("tr", { key: `${log.id}-${view.timestampDisplay}`, onClick: () => setSelected(log) },
+            return h("tr", { key: `${log.id}-${view.timestampDisplay}`, className: "sil-ui-audit-row", role: "button", tabIndex: 0, onClick: () => setSelected(log), onKeyDown: (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); setSelected(log); } } },
               h("td", null, view.timestampDisplay),
               h("td", null, h("strong", null, view.user)),
               h("td", null, view.role),
@@ -153,11 +169,14 @@ function ReactAuditModule({ currentUser, electronAPI, initialData }) {
             );
           }))
         )),
-      total > PAGE_SIZE ? h("div", { className: "module-actions end" },
-        h("button", { type: "button", className: "react-secondary-button", disabled: safePage === 0, onClick: () => setPage((prev) => Math.max(0, prev - 1)) }, "Previous"),
-        h("span", null, `Page ${safePage + 1} of ${pageData.totalPages}`),
-        h("button", { type: "button", className: "react-secondary-button", disabled: safePage >= pageData.totalPages - 1, onClick: () => setPage((prev) => prev + 1) }, "Next")
-      ) : null
+      total > 0 ? h(DataTablePagination, {
+        page: safePage + 1,
+        pageSize: PAGE_SIZE,
+        total,
+        totalPages: pageData.totalPages,
+        onPageChange: (nextPage) => setPage(nextPage - 1),
+        itemLabel: "records"
+      }) : null
     ),
     selectedView ? h(AuditDetailModal, { view: selectedView, onClose: () => setSelected(null) }) : null
   );
@@ -165,6 +184,7 @@ function ReactAuditModule({ currentUser, electronAPI, initialData }) {
 
 module.exports = {
   AuditDetailModal,
-  ReactAuditModule
+  ReactAuditModule,
+  StatCard
 };
 

@@ -10,6 +10,7 @@ const {
   ensureBillingDataShape,
   formatCurrency,
   generatePID,
+  getPaymentDescription,
   prepareBillingSubmission,
   removeServiceById,
   resolvePrSelection,
@@ -148,7 +149,92 @@ function FieldShell({ label, icon, children, action }) {
   );
 }
 
-function PatientDetailsStep({ billingData, currentUser, prList, onChange, onNext, onCancel, onOpenAddPR, onOpenAddHospital }) {
+function BillingPageHeader({ appDate, draftCount, onOpenDrafts }) {
+  const safeDate = appDate instanceof Date && !Number.isNaN(appDate.getTime()) ? appDate : new Date();
+  const dateLabel = safeDate.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", year: "numeric" });
+  return h("div", { className: "sil-ui-billing-topline" },
+    h("div", { className: "sil-ui-billing-intro" },
+      h("h1", null, "Billing"),
+      h("p", null, "Create and process a patient bill"),
+      h("div", { className: "sil-ui-working-date" },
+        h("span", { className: "sil-ui-working-date-label" }, "Working date"),
+        h("strong", null, dateLabel)
+      )
+    ),
+    draftCount > 0 ? h("div", { className: "sil-ui-billing-actions" },
+      h("button", { type: "button", className: "sil-ui-button", onClick: onOpenDrafts }, `Drafts (${draftCount})`)
+    ) : null
+  );
+}
+
+// Purely a display-mapping over fields billingLogic.js already computes
+// (paymentStatus/paymentMethod/balance) - no new calculation, no change to
+// how those fields are derived.
+function BillingStatusBadge({ billingData }) {
+  const status = (billingData.paymentStatus || "full").toLowerCase();
+  const method = (billingData.paymentMethod || "cash").toLowerCase();
+  const balance = Number(billingData.balance || 0);
+  let label = "FULL PAYMENT";
+  let tone = "full";
+  if (status === "installment" && balance > 0) {
+    label = method === "split" ? "SPLIT PAYMENT" : "PARTIAL PAYMENT";
+    tone = method === "split" ? "split" : "partial";
+  } else if (balance > 0) {
+    label = "OUTSTANDING";
+    tone = "outstanding";
+  } else if (method === "split") {
+    label = "SPLIT PAYMENT";
+    tone = "split";
+  }
+  return h("span", { className: `sil-ui-status-badge tone-${tone}` }, label);
+}
+
+// Sticky right-side summary, visible across all three steps. Every value
+// here is read directly from calculateBillingTotals(...)/billingData -
+// never re-derived - so it can never disagree with the step content.
+function BillSummaryCard({ billingData, vipMode }) {
+  const totals = calculateBillingTotals(billingData.selectedServices, billingData.discount);
+  const services = billingData.selectedServices || [];
+  const splitEntries = billingData.paymentMethod === "split"
+    ? Object.entries(billingData.splitPayments || {}).filter(([, value]) => Number(value) > 0)
+    : [];
+  return h("aside", { className: "sil-ui-bill-summary" },
+    h("div", { className: "sil-ui-bill-summary-head" },
+      h("h3", null, "Bill Summary"),
+      vipMode ? h("span", { className: "sil-ui-vip-badge" }, "VIP") : null
+    ),
+    h("div", { className: "sil-ui-bill-summary-meta" }, `${services.length} test${services.length === 1 ? "" : "s"} selected`),
+    services.length === 0
+      ? h("div", { className: "sil-ui-empty sil-ui-empty-compact" }, "No services selected yet.")
+      : h("div", { className: "sil-ui-bill-summary-services" }, services.map((service) => h("div", { className: "sil-ui-bill-summary-service-row", key: service.id || service.name },
+        h("span", null, service.name),
+        h("strong", null, formatCurrency(service.overridePrice != null ? service.overridePrice : service.price))
+      ))),
+    h("div", { className: "sil-ui-bill-summary-lines" },
+      h("div", null, h("span", null, "Subtotal"), h("strong", null, formatCurrency(totals.subtotal))),
+      h("div", { className: "discount" }, h("span", null, "Discount"), h("strong", null, `- ${formatCurrency(totals.discount)}`)),
+      h("div", { className: "total" }, h("span", null, "Total"), h("strong", null, formatCurrency(totals.total))),
+      h("div", { className: "paid" }, h("span", null, "Amount Paid"), h("strong", null, formatCurrency(billingData.amountPaid))),
+      h("div", { className: "outstanding" }, h("span", null, "Outstanding"), h("strong", null, formatCurrency(billingData.balance)))
+    ),
+    splitEntries.length ? h("div", { className: "sil-ui-bill-summary-split" },
+      splitEntries.map(([method, value]) => h("div", { key: method }, h("span", null, method.toUpperCase()), h("strong", null, formatCurrency(value))))
+    ) : null,
+    h("div", { className: "sil-ui-bill-summary-status" },
+      h("span", null, "Payment Status"),
+      h(BillingStatusBadge, { billingData })
+    )
+  );
+}
+
+function DraftSaveButton({ onSaveDraft, draftSaveStatus }) {
+  if (!onSaveDraft) return null;
+  return h("button", { type: "button", onClick: onSaveDraft, className: "billing-secondary-action sil-ui-draft-save-button", disabled: draftSaveStatus === "saving" },
+    draftSaveStatus === "saving" ? "Saving Draft..." : draftSaveStatus === "saved" ? "Draft Saved" : "Save Draft"
+  );
+}
+
+function PatientDetailsStep({ billingData, currentUser, prList, onChange, onNext, onCancel, onOpenAddPR, onOpenAddHospital, onSaveDraft, draftSaveStatus }) {
   const [prQuery, setPrQuery] = React.useState(billingData.referredBy || "");
   const [prDropdownOpen, setPrDropdownOpen] = React.useState(false);
   const [activePrIndex, setActivePrIndex] = React.useState(0);
@@ -220,6 +306,7 @@ function PatientDetailsStep({ billingData, currentUser, prList, onChange, onNext
       ),
       h("div", { className: "billing-actions" },
         h("button", { onClick: onNext, className: "billing-primary-action" }, "Next: Select Services", h(Icon, { name: "arrowRight" })),
+        h(DraftSaveButton, { onSaveDraft, draftSaveStatus }),
         h("button", { onClick: onCancel, className: "billing-secondary-action", title: "Cancel billing and reset form" }, h(Icon, { name: "x" }), "Cancel"),
         h("span", { className: "billing-security-note" }, h(Icon, { name: "shield" }), "All information is secure and confidential")
       )
@@ -227,7 +314,7 @@ function PatientDetailsStep({ billingData, currentUser, prList, onChange, onNext
   );
 }
 
-function ServiceSelectionStep({ billingData, inventory, vipMode, onChange, onBack, onNext, onCancel, onToggleVip }) {
+function ServiceSelectionStep({ billingData, inventory, vipMode, onChange, onBack, onNext, onCancel, onToggleVip, onSaveDraft, draftSaveStatus }) {
   const [query, setQuery] = React.useState("");
   const [activeCategory, setActiveCategory] = React.useState("");
   const totals = calculateBillingTotals(billingData.selectedServices, billingData.discount);
@@ -289,7 +376,7 @@ function ServiceSelectionStep({ billingData, inventory, vipMode, onChange, onBac
         h("button", { className: `billing-vip-toggle ${vipMode ? "active" : ""}`, onClick: onToggleVip, "aria-pressed": vipMode ? "true" : "false" }, vipMode ? "VIP Enabled" : "Enable VIP")
       ),
       vipMode ? h("div", { className: "billing-vip-warning" }, h("strong", null, "VIP Pricing Enabled"), h("span", null, "Users are overriding standard service pricing.")) : null,
-      categoryResults.length ? h("div", { className: "billing-category-pills" }, categoryResults.map((item) => h("button", { key: item.category, type: "button", onClick: () => { setQuery(item.category); setActiveCategory(item.category); } }, item.category))) : null,
+      categoryResults.length ? h("div", { className: "billing-category-pills" }, categoryResults.map((item) => h("button", { key: item.category, type: "button", className: item.category === activeCategory ? "active" : "", onClick: () => { setQuery(item.category); setActiveCategory(item.category); } }, item.category))) : null,
       h("div", { className: "billing-services-layout" },
         h("section", { className: "billing-service-cards", role: "listbox", "aria-expanded": shownServices.length > 0 ? "true" : "false" },
           shownServices.map((item) => {
@@ -306,7 +393,8 @@ function ServiceSelectionStep({ billingData, inventory, vipMode, onChange, onBac
           h("div", { className: "billing-selected-list" },
             billingData.selectedServices.length === 0
               ? h("div", { className: "billing-empty-state" }, "No services selected yet.")
-              : billingData.selectedServices.map((service) => h("div", { key: service.id, className: "billing-selected-row" },
+              : billingData.selectedServices.map((service, index) => h("div", { key: service.id, className: "billing-selected-row" },
+                h("span", { className: "sil-ui-row-number-cell" }, index + 1),
                 h("div", null,
                   h("strong", null, service.name),
                   h("span", null, service.category || "General"),
@@ -332,6 +420,7 @@ function ServiceSelectionStep({ billingData, inventory, vipMode, onChange, onBac
       h("div", { className: "billing-actions" },
         h("button", { onClick: onBack, className: "billing-secondary-action" }, h(Icon, { name: "arrowLeft" }), "Back"),
         h("button", { onClick: onNext, className: "billing-primary-action" }, "Finalize Payment", h(Icon, { name: "arrowRight" })),
+        h(DraftSaveButton, { onSaveDraft, draftSaveStatus }),
         h("button", { onClick: onCancel, className: "billing-secondary-action", title: "Cancel billing and reset form" }, h(Icon, { name: "x" }), "Cancel")
       )
     )
@@ -363,7 +452,7 @@ function BillingReceiptPreview({ billingData, companyProfile }) {
   );
 }
 
-function PaymentStep({ billingData, companyProfile, onChange, onBack, onSubmit, onCancel, isSubmitting, submitError }) {
+function PaymentStep({ billingData, companyProfile, onChange, onBack, onSubmit, onCancel, isSubmitting, submitError, onSaveDraft, draftSaveStatus }) {
   const paymentMethods = [
     { id: "cash", title: "Cash", description: "Pay with cash", icon: "cash" },
     { id: "pos", title: "POS", description: "Card payment", icon: "card" },
@@ -408,6 +497,7 @@ function PaymentStep({ billingData, companyProfile, onChange, onBack, onSubmit, 
       h("div", { className: "billing-actions" },
         h("button", { onClick: onBack, className: "billing-secondary-action" }, h(Icon, { name: "arrowLeft" }), "Back"),
         h("button", { onClick: onSubmit, className: "billing-primary-action", disabled: isSubmitting }, isSubmitting ? "Saving..." : "Complete Billing", h(Icon, { name: "arrowRight" })),
+        h(DraftSaveButton, { onSaveDraft, draftSaveStatus }),
         h("button", { onClick: onCancel, className: "billing-secondary-action", title: "Cancel billing and reset form" }, h(Icon, { name: "x" }), "Cancel"),
         h("span", { className: "billing-security-note" }, h(Icon, { name: "shield" }), "All information is secure and confidential")
       ),
@@ -418,8 +508,8 @@ function PaymentStep({ billingData, companyProfile, onChange, onBack, onSubmit, 
 
 function DuplicateWarning({ warning, onConfirm, onCancel }) {
   if (!warning) return null;
-  return renderPortal(h("div", { className: "modal-overlay react-fullscreen-modal", onClick: onCancel },
-    h("div", { className: "modal-content module-modal billing-react-card-modal billing-duplicate-modal", onClick: (event) => event.stopPropagation() },
+  return renderPortal(h("div", { className: "modal-overlay react-fullscreen-modal sil-ui-modal-overlay", onClick: onCancel },
+    h("div", { className: "modal-content module-modal dashboard-stat-modal billing-react-card-modal billing-duplicate-modal", onClick: (event) => event.stopPropagation() },
       h("div", { className: "billing-duplicate-hero" },
         h("div", { className: "billing-duplicate-icon" }, "!"),
         h("div", null,
@@ -466,8 +556,8 @@ function ReceiptPreview({ order, companyProfile, inventory, electronAPI, onPrint
     return () => { active = false; };
   }, [order, profile.logo, electronAPI]);
   if (!order) return null;
-  return renderPortal(h("div", { className: "modal-overlay react-fullscreen-modal", onClick: onCancel },
-    h("div", { className: "modal-content module-modal billing-print-modal billing-react-card-modal", onClick: (event) => event.stopPropagation() },
+  return renderPortal(h("div", { className: "modal-overlay react-fullscreen-modal sil-ui-modal-overlay", onClick: onCancel },
+    h("div", { className: "modal-content module-modal dashboard-stat-modal billing-print-modal billing-react-card-modal", onClick: (event) => event.stopPropagation() },
       h("div", { className: "billing-modal-hero" },
         h("span", { className: "billing-modal-icon" }, h(Icon, { name: "receipt" })),
         h("div", null, h("h3", null, "Print Receipt"), h("p", null, "Patient billing was saved. Print or close this receipt preview to continue."))
@@ -483,7 +573,7 @@ function ReceiptPreview({ order, companyProfile, inventory, electronAPI, onPrint
 
 function BillingSuccessPopup({ visible }) {
   if (!visible) return null;
-  return renderPortal(h("div", { className: "modal-overlay billing-success-overlay react-fullscreen-modal" },
+  return renderPortal(h("div", { className: "modal-overlay billing-success-overlay react-fullscreen-modal sil-ui-modal-overlay" },
     h("div", { className: "modal-content module-modal billing-success-card" },
       h("span", { className: "billing-success-icon" }, h(Icon, { name: "check" })),
       h("h3", null, "Patient billing saved successfully"),
@@ -495,9 +585,9 @@ function BillingSuccessPopup({ visible }) {
 function ReferralQuickAddModal({ type, billingData, onSave, onClose }) {
   const [form, setForm] = React.useState({ name: type === "pr" ? (billingData.referredBy || "") : (billingData.referringHospital || ""), phone: "", hospital: billingData.referringHospital || "" });
   const title = type === "pr" ? "Add New PR Agent" : "Add New Hospital";
-  return renderPortal(h("div", { className: "modal-overlay react-fullscreen-modal", onClick: onClose },
-    h("div", { className: "modal-content module-modal billing-referral-modal billing-react-card-modal", onClick: (event) => event.stopPropagation() },
-      h("div", { className: "dashboard-modal-header" }, h("h3", null, title), h("button", { type: "button", className: "react-secondary-button", onClick: onClose }, "Close")),
+  return renderPortal(h("div", { className: "modal-overlay react-fullscreen-modal sil-ui-modal-overlay", onClick: onClose },
+    h("div", { className: "modal-content module-modal dashboard-stat-modal billing-referral-modal billing-react-card-modal", onClick: (event) => event.stopPropagation() },
+      h("div", { className: "dashboard-modal-header" }, h("h3", null, title), h("button", { type: "button", className: "sil-ui-modal-close", onClick: onClose, "aria-label": "Close" }, "×")),
       h("div", { className: "module-form-grid" },
         h("label", null, type === "pr" ? "PR Agent Name" : "Hospital Name", h("input", { value: form.name, onChange: (event) => setForm((previous) => ({ ...previous, name: event.target.value })) })),
         type === "pr" ? h("label", null, "Phone", h("input", { value: form.phone, onChange: (event) => setForm((previous) => ({ ...previous, phone: event.target.value })) })) : null,
@@ -510,14 +600,14 @@ function ReferralQuickAddModal({ type, billingData, onSave, onClose }) {
 
 function BillingLeavePrompt({ patientName, onDiscard, onSaveDraft, onStay }) {
   const displayName = String(patientName || "this patient").trim() || "this patient";
-  return renderPortal(h("div", { className: "modal-overlay react-fullscreen-modal billing-leave-overlay", onClick: onStay },
-    h("div", { className: "modal-content billing-leave-card", onClick: (event) => event.stopPropagation() },
+  return renderPortal(h("div", { className: "modal-overlay react-fullscreen-modal billing-leave-overlay sil-ui-modal-overlay", onClick: onStay },
+    h("div", { className: "modal-content dashboard-stat-modal billing-leave-card", onClick: (event) => event.stopPropagation() },
       h("div", { className: "dashboard-modal-header" },
         h("div", null,
           h("h3", null, "Close Billing Process?"),
           h("p", { className: "module-muted" }, `You are working on ${displayName}. Choose what should happen before leaving Billing.`)
         ),
-        h("button", { type: "button", className: "react-secondary-button", onClick: onStay }, "Cancel")
+        h("button", { type: "button", className: "sil-ui-modal-close", onClick: onStay, "aria-label": "Cancel" }, "×")
       ),
       h("div", { className: "billing-leave-actions" },
         h("button", { type: "button", className: "react-secondary-button danger", onClick: onDiscard }, "Close Without Saving"),
@@ -529,11 +619,11 @@ function BillingLeavePrompt({ patientName, onDiscard, onSaveDraft, onStay }) {
 }
 
 function DraftLoadModal({ drafts, onContinue, onDelete, onClose }) {
-  return renderPortal(h("div", { className: "modal-overlay react-fullscreen-modal draft-load-overlay", onClick: onClose },
-    h("div", { className: "modal-content draft-load-card", onClick: (event) => event.stopPropagation() },
+  return renderPortal(h("div", { className: "modal-overlay react-fullscreen-modal draft-load-overlay sil-ui-modal-overlay", onClick: onClose },
+    h("div", { className: "modal-content dashboard-stat-modal draft-load-card", onClick: (event) => event.stopPropagation() },
       h("div", { className: "dashboard-modal-header" },
         h("div", null, h("h3", null, "Saved Billing Drafts"), h("p", { className: "module-muted" }, "Continue or delete a saved billing draft.")),
-        h("button", { type: "button", className: "react-secondary-button", onClick: onClose }, "Close")
+        h("button", { type: "button", className: "sil-ui-modal-close", onClick: onClose, "aria-label": "Close" }, "×")
       ),
       drafts.length === 0 ? h("div", { className: "module-empty" }, "No saved drafts.") : h("div", { className: "draft-load-list" }, drafts.map((draft, index) => h("article", { key: `${draft.pid || draft.patientName}-${index}` },
         h("div", null,
@@ -556,7 +646,7 @@ function FloatingDraftButton({ count, hidden, onOpen, onHide }) {
     h("button", { type: "button", className: "floating-draft-close", onClick: onHide, "aria-label": "Hide draft button" }, "x")
   );
 }
-function BillingModule({ currentUser, electronAPI, initialData, onComplete, onNavigate }) {
+function BillingModule({ currentUser, electronAPI, initialData, appDate, onComplete, onNavigate }) {
   const restored = React.useMemo(() => readWorkflowState(currentUser), []);
   const [data, setData] = React.useState(initialData || null);
   const [step, setStep] = React.useState(restored ? restored.step : 1);
@@ -573,8 +663,10 @@ function BillingModule({ currentUser, electronAPI, initialData, onComplete, onNa
   const [isSubmitting, setIsSubmitting] = React.useState(false);
   const [submitError, setSubmitError] = React.useState("");
   const [draftError, setDraftError] = React.useState("");
+  const [draftSaveStatus, setDraftSaveStatus] = React.useState("idle");
   const successTimerRef = React.useRef(null);
   const workflowTimerRef = React.useRef(null);
+  const draftSaveStatusTimerRef = React.useRef(null);
   const submitInFlightRef = React.useRef(false);
   const draftMutationRef = React.useRef(new Set());
 
@@ -608,6 +700,7 @@ function BillingModule({ currentUser, electronAPI, initialData, onComplete, onNa
   React.useEffect(() => () => {
     if (successTimerRef.current) window.clearTimeout(successTimerRef.current);
     if (workflowTimerRef.current) window.clearTimeout(workflowTimerRef.current);
+    if (draftSaveStatusTimerRef.current) window.clearTimeout(draftSaveStatusTimerRef.current);
   }, []);
 
   function notifyDataUpdated(nextData) {
@@ -649,6 +742,18 @@ function BillingModule({ currentUser, electronAPI, initialData, onComplete, onNa
     } finally {
       draftMutationRef.current.delete(key);
     }
+  }
+
+  // Directly-clickable "Save Draft" action bar button - calls the exact same
+  // saveCurrentDraft() the leave-prompt already uses, just with its own
+  // transient "Saving Draft.../Draft Saved" feedback, per the redesign's
+  // Draft UX requirement. No new draft persistence path.
+  async function handleSaveDraftClick() {
+    setDraftSaveStatus("saving");
+    const saved = await saveCurrentDraft(step);
+    setDraftSaveStatus(saved ? "saved" : "idle");
+    if (draftSaveStatusTimerRef.current) window.clearTimeout(draftSaveStatusTimerRef.current);
+    draftSaveStatusTimerRef.current = window.setTimeout(() => setDraftSaveStatus("idle"), 2200);
   }
 
   async function removeDraft(draft) {
@@ -813,13 +918,18 @@ function BillingModule({ currentUser, electronAPI, initialData, onComplete, onNa
 
   if (!data) return h(AssemblyLoader, { className: "react-billing", panels: 6 });
 
-  return h("div", { className: "react-billing" },
+  return h("div", { className: "react-billing sil-ui-billing" },
     h("div", { className: "billing-workspace" },
-      h("h2", null, "Patient Billing"),
+      h(BillingPageHeader, { appDate, draftCount: (data.drafts || []).length, onOpenDrafts: () => setDraftModalOpen(true) }),
       h(StepIndicator, { step }),
-      step === 1 ? h(PatientDetailsStep, { billingData, currentUser, prList: data.prList, onChange: patchBillingData, onOpenAddPR: () => setReferralModal("pr"), onOpenAddHospital: () => setReferralModal("hospital"), onNext: () => { patchBillingData({ staffName: currentUser ? currentUser.fullName : billingData.staffName }); setStep(2); }, onCancel: resetWorkflow }) : null,
-      step === 2 ? h(ServiceSelectionStep, { billingData, inventory: data.inventory, vipMode, onChange: patchBillingData, onToggleVip: () => setVipMode((value) => !value), onBack: () => setStep(1), onNext: () => { setStep(3); }, onCancel: resetWorkflow }) : null,
-      step === 3 ? h(PaymentStep, { billingData, companyProfile: data.companyProfile, onChange: (next) => setBillingData(ensureBillingDataShape(next, currentUser)), onBack: () => setStep(2), onSubmit: () => submitBilling(false), onCancel: resetWorkflow, isSubmitting, submitError }) : null,
+      h("div", { className: "sil-ui-billing-layout" },
+        h("div", { className: "sil-ui-billing-main" },
+          step === 1 ? h(PatientDetailsStep, { billingData, currentUser, prList: data.prList, onChange: patchBillingData, onOpenAddPR: () => setReferralModal("pr"), onOpenAddHospital: () => setReferralModal("hospital"), onNext: () => { patchBillingData({ staffName: currentUser ? currentUser.fullName : billingData.staffName }); setStep(2); }, onCancel: resetWorkflow, onSaveDraft: handleSaveDraftClick, draftSaveStatus }) : null,
+          step === 2 ? h(ServiceSelectionStep, { billingData, inventory: data.inventory, vipMode, onChange: patchBillingData, onToggleVip: () => setVipMode((value) => !value), onBack: () => setStep(1), onNext: () => { setStep(3); }, onCancel: resetWorkflow, onSaveDraft: handleSaveDraftClick, draftSaveStatus }) : null,
+          step === 3 ? h(PaymentStep, { billingData, companyProfile: data.companyProfile, onChange: (next) => setBillingData(ensureBillingDataShape(next, currentUser)), onBack: () => setStep(2), onSubmit: () => submitBilling(false), onCancel: resetWorkflow, isSubmitting, submitError, onSaveDraft: handleSaveDraftClick, draftSaveStatus }) : null
+        ),
+        h(BillSummaryCard, { billingData, vipMode })
+      ),
       h(DuplicateWarning, { warning: duplicateWarning, onConfirm: () => { setDuplicateOverrideConfirmed(true); setDuplicateWarning(null); submitBilling(true); }, onCancel: () => setDuplicateWarning(null) }),
       h(ReceiptPreview, { order: receiptOrder, companyProfile: data.companyProfile, inventory: data.inventory, electronAPI, onPrint: printReceiptAndFinish, onCancel: finishCompletedBilling }),
       h(BillingSuccessPopup, { visible: successVisible }),
