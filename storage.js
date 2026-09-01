@@ -33,6 +33,27 @@ function logRecordDelete(label, details = '') {
 
 const LOCAL_SCHEMA_VERSION = 2;
 const DEFAULT_BRANCH_ID = process.env.SILHOUETTE_BRANCH_ID || 'BR001';
+// PRAGMA busy_timeout (ms) applied to every production connection (main
+// process and the save-worker child process both go through openDb()).
+// better-sqlite3's own implicit default is 5000ms; this makes that value
+// explicit and reviewed rather than relying on an undocumented library
+// default. See PHASE8_RESILIENCE_MAP.md for the contention measurement this
+// was chosen against.
+const BUSY_TIMEOUT_MS = 5000;
+// Tables a healthy Silhouette database must have, based on the real current
+// schema (createSchema() below) - used by checkDatabaseHealth(), never by
+// business logic. Kept in one place so the health check and any future
+// schema documentation stay in sync.
+const HEALTH_CHECK_CRITICAL_TABLES = Object.freeze([
+  'users',
+  'orders',
+  'order_services',
+  'inventory',
+  'pr_contacts',
+  'audit_logs',
+  'company_profile',
+  'sync_queue'
+]);
 const SYNC_STATUSES = new Set(['pending', 'syncing', 'synced', 'failed']);
 const QUEUE_STATUSES = new Set(['PENDING', 'PROCESSING', 'SYNCED', 'FAILED']);
 const SYNCABLE_ENTITY_TYPES = Object.freeze([
@@ -215,6 +236,8 @@ function createStorage({ userDataPath, legacyFilePath }) {
 
   let db = null;
   let initialized = false;
+  let initError = null;
+  let lastHealthCheck = null;
 
   function openDb() {
     if (db) return db;
@@ -227,7 +250,30 @@ function createStorage({ userDataPath, legacyFilePath }) {
     db.pragma('foreign_keys = ON');
     db.pragma('journal_mode = WAL');
     db.pragma('synchronous = FULL');
+    // Conservative desktop-local default: measured against contention on the
+    // approved disposable test DB before adoption (see PHASE8_RESILIENCE_MAP.md).
+    // A blocked writer waits up to this long for a lock before better-sqlite3
+    // throws SQLITE_BUSY, instead of failing near-instantly or waiting forever.
+    db.pragma(`busy_timeout = ${BUSY_TIMEOUT_MS}`);
     logPerf(`[PERF] storage.openDb pragmas applied: ${Date.now() - startedAt}ms`);
+
+    // Schema-version safety: refuse to treat a database written by a NEWER
+    // version of this app as if it were compatible. Never downgrade, never
+    // rewrite user_version, never run migration against it. This check must
+    // happen before any schema/migration/repair touches the file.
+    const openedStoredVersion = Number(db.pragma('user_version', { simple: true }) || 0);
+    if (openedStoredVersion > LOCAL_SCHEMA_VERSION) {
+      const versionError = new Error(
+        `Database version is newer than this version of Silhouette supports (found user_version=${openedStoredVersion}, supported=${LOCAL_SCHEMA_VERSION}).`
+      );
+      versionError.category = 'unsupported-schema-version';
+      versionError.storedVersion = openedStoredVersion;
+      versionError.supportedVersion = LOCAL_SCHEMA_VERSION;
+      try { db.close(); } catch (_) { /* ignore close errors while already failing */ }
+      db = null;
+      throw versionError;
+    }
+
     createSchema(db);
     logPerf(`[PERF] storage.openDb schema ensured: ${Date.now() - startedAt}ms`);
     migrateLocalSyncSchema(db);
@@ -860,6 +906,135 @@ function createStorage({ userDataPath, legacyFilePath }) {
     return hasOwn(data, 'expenses') && !Array.isArray(data.expenses);
   }
 
+  // --- Phase 8B: startup health check + clean/unclean shutdown marker ---
+  //
+  // Session-state key/value pair reused from the existing `sync_state` table
+  // (already used for migration status - see migrateLocalSyncSchema) rather
+  // than a schema change or a new sidecar file. Written rarely: once at
+  // startup (after a passing health check) and once at controlled shutdown -
+  // never on a per-action basis.
+  const SESSION_STATE_KEY = 'app_session_state';
+  const SESSION_STARTED_AT_KEY = 'app_session_started_at';
+
+  function timedCheck(label, fn) {
+    const startedAt = Date.now();
+    try {
+      const value = fn();
+      return { label, ok: true, value, durationMs: Date.now() - startedAt, error: null };
+    } catch (err) {
+      return { label, ok: false, value: null, durationMs: Date.now() - startedAt, error: err.message };
+    }
+  }
+
+  // Tier 1 ('startup', every launch) is cheap structural checks only - no
+  // table-content scan. Tier 2 ('elevated', only after a detected abnormal
+  // prior shutdown) adds PRAGMA foreign_key_check, measured at ~1.7s against
+  // the ~230MB approved disposable test database. Full PRAGMA quick_check /
+  // integrity_check is deliberately NOT run at either tier - measured at
+  // several minutes against that same database, which disqualifies it from
+  // any automatic startup path; it remains a Tier 3, explicit-diagnostic-only
+  // operation for a later phase. See PHASE8_RESILIENCE_MAP.md.
+  function checkDatabaseHealth(d, { level = 'startup' } = {}) {
+    const startedAt = Date.now();
+    const checks = [];
+
+    checks.push(timedCheck('user_version', () => {
+      const version = Number(d.pragma('user_version', { simple: true }) || 0);
+      if (version > LOCAL_SCHEMA_VERSION) throw new Error(`user_version ${version} exceeds supported ${LOCAL_SCHEMA_VERSION}`);
+      return version;
+    }));
+
+    checks.push(timedCheck('foreign_keys_enabled', () => {
+      const value = Number(d.pragma('foreign_keys', { simple: true }));
+      if (value !== 1) throw new Error('foreign_keys pragma is not enabled on this connection');
+      return value;
+    }));
+
+    checks.push(timedCheck('critical_tables_present', () => {
+      const missing = HEALTH_CHECK_CRITICAL_TABLES.filter((table) => !tableExists(d, table));
+      if (missing.length) throw new Error(`missing table(s): ${missing.join(', ')}`);
+      return { checked: HEALTH_CHECK_CRITICAL_TABLES.length, missing: 0 };
+    }));
+
+    checks.push(timedCheck('basic_read', () => {
+      const row = d.prepare('SELECT COUNT(*) AS count FROM orders').get();
+      return { orders: row ? row.count : 0 };
+    }));
+
+    checks.push(timedCheck('writable', () => {
+      setSyncStateValue(d, 'health_check_last_probe', nowIso());
+      return 'ok';
+    }));
+
+    if (level === 'elevated') {
+      checks.push(timedCheck('foreign_key_check', () => {
+        const violations = d.prepare('PRAGMA foreign_key_check').all();
+        if (violations.length) throw new Error(`${violations.length} foreign key violation(s) found`);
+        return { violations: 0 };
+      }));
+    }
+
+    const failedChecks = checks.filter((check) => !check.ok).map((check) => check.label);
+    const durationMs = Date.now() - startedAt;
+    const result = {
+      ok: failedChecks.length === 0,
+      level,
+      durationMs,
+      checks: checks.map(({ label, ok, value, durationMs: checkMs, error }) => ({ label, ok, value, durationMs: checkMs, error })),
+      failedChecks
+    };
+    logPerf(`[PERF] storage.checkDatabaseHealth completed: level=${level} ok=${result.ok} durationMs=${durationMs} failed=${failedChecks.join(',') || 'none'}`);
+    return result;
+  }
+
+  // 'clean' covers both an explicit clean marker AND the absence of any
+  // marker at all (first run ever, or a pre-Phase-8B database) - we have no
+  // evidence of an abnormal shutdown in either case, and must not force
+  // every existing installation through the elevated check on its first
+  // Phase 8B launch.
+  function readPreviousShutdownState(d) {
+    const value = getSyncStateValue(d, SESSION_STATE_KEY);
+    if (value === null) return 'clean';
+    return value === 'clean' ? 'clean' : 'unclean';
+  }
+
+  function markSessionRunning(d) {
+    const now = nowIso();
+    setSyncStateValue(d, SESSION_STATE_KEY, 'running', now);
+    setSyncStateValue(d, SESSION_STARTED_AT_KEY, now, now);
+  }
+
+  function markCleanShutdown() {
+    if (!db) return { success: true, skipped: true, reason: 'no-open-connection' };
+    try {
+      setSyncStateValue(db, SESSION_STATE_KEY, 'clean');
+      logPerf('[PERF] storage.markCleanShutdown recorded');
+      return { success: true };
+    } catch (err) {
+      console.error('[SHUTDOWN] Failed to record clean shutdown marker:', err.message);
+      return { success: false, error: err.message };
+    }
+  }
+
+  function getStartupHealth() {
+    ensureInitialized();
+    if (initError) {
+      return {
+        ok: false,
+        level: 'startup',
+        error: { message: initError.message, category: initError.category || 'startup-failure' },
+        health: lastHealthCheck
+      };
+    }
+    const ok = lastHealthCheck ? lastHealthCheck.ok : true;
+    return {
+      ok,
+      level: lastHealthCheck ? lastHealthCheck.level : 'startup',
+      error: ok ? null : { message: `Health check failed: ${lastHealthCheck.failedChecks.join(', ')}`, category: 'health-check-failed' },
+      health: lastHealthCheck
+    };
+  }
+
   function ensureInitialized() {
     if (initialized) return;
     const startedAt = Date.now();
@@ -870,14 +1045,33 @@ function createStorage({ userDataPath, legacyFilePath }) {
       logPerf(`[PERF] storage.ensureInitialized completed without SQLite: ${Date.now() - startedAt}ms`);
       return;
     }
-    const d = openDb();
-    logPerf(`[PERF] storage.ensureInitialized openDb ready: ${Date.now() - startedAt}ms`);
-    if (!hasRelationalData(d)) createSchema(d);
-    logPerf(`[PERF] storage.ensureInitialized relational schema checked: ${Date.now() - startedAt}ms`);
-    repairRelationalDataFromLegacyIfNeeded(d);
-    logPerf(`[PERF] storage.ensureInitialized legacy repair checked: ${Date.now() - startedAt}ms`);
-    initialized = true;
-    logPerf(`[PERF] storage.ensureInitialized completed: ${Date.now() - startedAt}ms`);
+    try {
+      const d = openDb();
+      logPerf(`[PERF] storage.ensureInitialized openDb ready: ${Date.now() - startedAt}ms`);
+      if (!hasRelationalData(d)) createSchema(d);
+      logPerf(`[PERF] storage.ensureInitialized relational schema checked: ${Date.now() - startedAt}ms`);
+      repairRelationalDataFromLegacyIfNeeded(d);
+      logPerf(`[PERF] storage.ensureInitialized legacy repair checked: ${Date.now() - startedAt}ms`);
+
+      const previousShutdown = readPreviousShutdownState(d);
+      const healthLevel = previousShutdown === 'clean' ? 'startup' : 'elevated';
+      lastHealthCheck = checkDatabaseHealth(d, { level: healthLevel });
+      logPerf(`[PERF] storage.ensureInitialized health check completed: level=${healthLevel} previousShutdown=${previousShutdown} ok=${lastHealthCheck.ok} durationMs=${lastHealthCheck.durationMs}`);
+
+      if (lastHealthCheck.ok) {
+        markSessionRunning(d);
+      } else {
+        console.error(`[STARTUP] Database health check failed (level=${healthLevel}): ${lastHealthCheck.failedChecks.join(', ')}`);
+      }
+
+      initError = null;
+      initialized = true;
+      logPerf(`[PERF] storage.ensureInitialized completed: ${Date.now() - startedAt}ms`);
+    } catch (err) {
+      initError = err;
+      initialized = true; // do not retry on every call; the error is now queryable via getStartupHealth()
+      console.error(`[STARTUP] Database initialization failed: ${err.message}${err.category ? ` category=${err.category}` : ''}`);
+    }
   }
 
   function mapExpenseRow(row) {
@@ -4808,6 +5002,9 @@ function createStorage({ userDataPath, legacyFilePath }) {
     backupToFile,
     restoreFromFile,
     ensureInitialized,
+    getStartupHealth,
+    checkDatabaseHealth,
+    markCleanShutdown,
     closeDb,
     getDatabasePath: () => dbPath,
     enqueuePendingRecords,
@@ -4824,5 +5021,7 @@ function createStorage({ userDataPath, legacyFilePath }) {
 module.exports = {
   createStorage,
   LOCAL_SCHEMA_VERSION,
-  DEFAULT_BRANCH_ID
+  DEFAULT_BRANCH_ID,
+  BUSY_TIMEOUT_MS,
+  HEALTH_CHECK_CRITICAL_TABLES
 };

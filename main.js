@@ -400,6 +400,62 @@ function loadDashboardAuditPageInWorker(options) {
   });
 }
 
+function getStartupHealthInWorker() {
+  return new Promise((resolve, reject) => {
+    const worker = getSaveWorker();
+    const id = ++saveWorkerRequestId;
+    logPerf("Worker startup health request sent", `id=${id}`);
+    saveWorkerCallbacks.set(id, { resolve, reject });
+    worker.send({
+      type: "get-startup-health",
+      id,
+      paths: {
+        userDataPath: app.getPath("userData"),
+        legacyFilePath: getLegacyFilePath()
+      }
+    }, (error) => {
+      if (!error) return;
+      saveWorkerCallbacks.delete(id);
+      reject(error);
+    });
+  });
+}
+
+function markCleanShutdownInWorker() {
+  return new Promise((resolve, reject) => {
+    if (!saveWorker || saveWorker.killed) {
+      // No worker was ever started (or it is already gone) this session -
+      // nothing was marked "running" via it, so there is nothing to mark
+      // clean either. Not an error.
+      resolve({ success: true, skipped: true, reason: "no-active-worker" });
+      return;
+    }
+    const worker = getSaveWorker();
+    const id = ++saveWorkerRequestId;
+    logPerf("Worker clean-shutdown marker request sent", `id=${id}`);
+    saveWorkerCallbacks.set(id, { resolve, reject });
+    worker.send({
+      type: "mark-clean-shutdown",
+      id,
+      paths: {
+        userDataPath: app.getPath("userData"),
+        legacyFilePath: getLegacyFilePath()
+      }
+    }, (error) => {
+      if (!error) return;
+      saveWorkerCallbacks.delete(id);
+      reject(error);
+    });
+  });
+}
+
+function withTimeout(promise, ms, fallbackValue) {
+  return Promise.race([
+    promise,
+    new Promise((resolve) => setTimeout(() => resolve(fallbackValue), ms))
+  ]);
+}
+
 function loadModuleDataInWorker(moduleName, options) {
   return new Promise((resolve, reject) => {
     const worker = getSaveWorker();
@@ -854,6 +910,27 @@ ipcMain.handle("load-dashboard-audit-page", async (event, options) => {
   }
 });
 
+ipcMain.handle("get-startup-health", async () => {
+  try {
+    const startedAt = Date.now();
+    logPerf("ipc get-startup-health started");
+    const health = await getStartupHealthInWorker();
+    logPerf("ipc get-startup-health completed", `duration=${Date.now() - startedAt}ms ok=${health && health.ok} level=${health && health.level}`);
+    return health || { ok: true, level: "startup", error: null, health: null };
+  } catch (error) {
+    console.error("[STARTUP] get-startup-health worker request failed:", error && error.message ? error.message : error);
+    // The worker itself failing to respond (crash, unresponsive) is treated
+    // as a health failure in its own right - the renderer must not proceed
+    // into the normal app as if the database were verified healthy.
+    return {
+      ok: false,
+      level: "startup",
+      error: { message: "Unable to verify the local database (background process did not respond).", category: "worker-unavailable" },
+      health: null
+    };
+  }
+});
+
 ipcMain.handle("load-module-data", async (event, moduleName, options) => {
   try {
     const startedAt = Date.now();
@@ -1248,6 +1325,27 @@ ipcMain.handle('sync-run-now', async () => {
   }
 });
 
-app.on("before-quit", () => {
+// Records the clean-shutdown marker before allowing the app to actually
+// quit, so the next launch can tell a controlled quit apart from a
+// crash/forced-shutdown/power-loss. Fires once per real quit: the first
+// before-quit event is intercepted (preventDefault) so the marker write can
+// be awaited, bounded to a short timeout so an unresponsive worker cannot
+// hang shutdown; the second call to app.quit() below re-fires this same
+// handler, and cleanShutdownMarked being true then lets it proceed normally.
+let cleanShutdownMarked = false;
+app.on("before-quit", (event) => {
   if (cloudSyncEngine) cloudSyncEngine.stop();
+  if (cleanShutdownMarked) return;
+  event.preventDefault();
+  withTimeout(markCleanShutdownInWorker(), 1500, { success: false, error: "timed-out" })
+    .catch((error) => ({ success: false, error: error && error.message ? error.message : String(error) }))
+    .then((result) => {
+      if (!result || result.success !== true) {
+        console.error("[SHUTDOWN] Clean shutdown marker not confirmed before quit:", result && result.error);
+      }
+    })
+    .finally(() => {
+      cleanShutdownMarked = true;
+      app.quit();
+    });
 });

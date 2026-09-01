@@ -124,6 +124,22 @@ process.on("message", async (message) => {
       if (process.send) process.send({ type: "load-result", id: message.id, data: data || {} });
       return;
     }
+    if (message.type === "get-startup-health") {
+      const startedAt = Date.now();
+      logWorkerPerf("getStartupHealth started", `id=${message.id}`);
+      const data = store.getStartupHealth();
+      logWorkerPerf("getStartupHealth completed", `id=${message.id} duration=${Date.now() - startedAt}ms ok=${data && data.ok} level=${data && data.level}`);
+      if (process.send) process.send({ type: "load-result", id: message.id, data: data || { ok: true } });
+      return;
+    }
+    if (message.type === "mark-clean-shutdown") {
+      const startedAt = Date.now();
+      logWorkerPerf("markCleanShutdown started", `id=${message.id}`);
+      const result = store.markCleanShutdown();
+      logWorkerPerf("markCleanShutdown completed", `id=${message.id} duration=${Date.now() - startedAt}ms success=${result && result.success}`);
+      if (process.send) process.send({ type: "save-result", id: message.id, result: result || { success: true } });
+      return;
+    }
     if (message.type === "load-module-data") {
       const startedAt = Date.now();
       logWorkerPerf("loadModuleData started", `id=${message.id} module=${message.moduleName || ""}`);

@@ -1352,6 +1352,22 @@ function AppShell({ currentPath, currentUser, appData, activeAppDate, onNavigate
   );
 }
 
+// Phase 8B minimal startup-failure surface. Intentionally not the full
+// recovery UI (that comes in a later phase) - just enough to stop the app
+// from proceeding into the normal authenticated flow as if the local
+// database were healthy, with the only two safe actions currently
+// supported: retry the check, or exit.
+function StartupHealthFailureView({ error, onRetry, onExit }) {
+  return h("div", { className: "react-placeholder-view", style: { maxWidth: 460, margin: "96px auto", textAlign: "center" } },
+    h("h2", null, "Silhouette could not verify the local database."),
+    h("p", null, (error && error.message) || "An unexpected startup problem occurred."),
+    h("div", { style: { display: "flex", gap: 12, justifyContent: "center", marginTop: 18 } },
+      h("button", { type: "button", className: "react-primary-button", onClick: onRetry }, "Retry"),
+      h("button", { type: "button", className: "react-secondary-button", onClick: onExit }, "Exit")
+    )
+  );
+}
+
 function App({ initialPath, electronAPI, initialUser, initialData, startupDataPromise }) {
   if (typeof window !== "undefined") {
     window.__silhouetteRenderCounts = window.__silhouetteRenderCounts || {};
@@ -1364,6 +1380,7 @@ function App({ initialPath, electronAPI, initialUser, initialData, startupDataPr
   const [authData, setAuthData] = React.useState(() => initialData || null);
   const [authError, setAuthError] = React.useState("");
   const [authLoading, setAuthLoading] = React.useState(!initialData);
+  const [dbHealthError, setDbHealthError] = React.useState(null);
   const [successState, setSuccessState] = React.useState(null);
   // Single authoritative selected business/working date, shared by the
   // header display and Dashboard. Real system time (HeaderClock's live
@@ -1458,6 +1475,31 @@ function App({ initialPath, electronAPI, initialUser, initialData, startupDataPr
 
     return () => { cancelled = true; };
   }, [electronAPI, initialData, startupDataPromise]);
+
+  // Phase 8B startup health gate. Runs once per mount, independent of the
+  // startup-data load above. If the local database fails its health check,
+  // dbHealthError blocks the render below into a minimal Retry/Exit surface
+  // instead of proceeding into the normal login/app flow as if healthy.
+  // Absence of getStartupHealth (older preload, or a test harness's mock
+  // electronAPI) is treated as healthy, not as a failure.
+  React.useEffect(() => {
+    let cancelled = false;
+    const api = electronAPI || window.electronAPI;
+    const getHealth = api && typeof api.getStartupHealth === "function" ? api.getStartupHealth : null;
+    if (!getHealth) return () => { cancelled = true; };
+    getHealth()
+      .then((result) => {
+        if (cancelled) return;
+        if (result && result.ok === false) {
+          setDbHealthError(result.error || { message: "Silhouette could not verify the local database.", category: "unknown" });
+        }
+      })
+      .catch((error) => {
+        if (cancelled) return;
+        setDbHealthError({ message: error && error.message ? error.message : "Silhouette could not verify the local database.", category: "check-failed" });
+      });
+    return () => { cancelled = true; };
+  }, [electronAPI]);
 
     React.useEffect(() => {
     function handleDataUpdated(event) {
@@ -1696,6 +1738,17 @@ function App({ initialPath, electronAPI, initialUser, initialData, startupDataPr
         }
       })
     );
+  }
+
+  if (dbHealthError) {
+    return h(StartupHealthFailureView, {
+      error: dbHealthError,
+      onRetry: () => window.location.reload(),
+      onExit: () => {
+        const api = electronAPI || window.electronAPI;
+        if (api && typeof api.closeApp === "function") api.closeApp();
+      }
+    });
   }
 
   if (!currentUser) {
