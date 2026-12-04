@@ -17,3 +17,9 @@ npm
 silhouette@1.0.0
 startup-start.err
 startup-start.out
+
+# Local build output
+/dist-phase6-*/
+/release/
+/release-noasar/
+/staging/
